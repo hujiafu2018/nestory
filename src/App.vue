@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Purchases from "./Purchases.vue";
-import { apiUrl, assetUrl, deploymentError } from "./deployment";
+import { apiUrl, assetUrl, deploymentError, demoMode } from "./deployment";
+import { createDemoApi } from "./demo.mjs";
 import { ref, computed, onMounted } from "vue";
 import {
   House,
@@ -96,7 +97,9 @@ function prefs() {
   });
 }
 const reload = () => window.location.reload();
-const csrf = ref(""),
+const demo = demoMode ? createDemoApi(localStorage) : undefined;
+const activeProjectKey = demoMode ? "nestory:pages-demo:project" : "project";
+const csrf = ref(demoMode ? "pages-demo" : ""),
   pw = ref(""),
   page = ref(0),
   sub = ref("预算明细"),
@@ -166,6 +169,7 @@ let seq = 0,
   lastPayload = "",
   timer = 0;
 const editing = ref(false);
+const initializing = ref(demoMode);
 async function sendPurchase(
   path: string,
   body: unknown,
@@ -185,6 +189,14 @@ async function api(
   requestKey = key.value,
   version = s.value?.revision || 0,
 ) {
+  if (demo) {
+    try {
+      return await demo.request(path, data, method, requestKey, version);
+    } catch (e) {
+      if ((e as { status?: number }).status === 412) conflict.value = true;
+      throw e;
+    }
+  }
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-CSRF": csrf.value,
@@ -220,7 +232,9 @@ async function load(id?: string) {
     const list: Item[] = await api("projects");
     const next =
       list.find(
-        (x) => x.id === (id || s.value?.projectId || localStorage.project),
+        (x) =>
+          x.id ===
+          (id || s.value?.projectId || localStorage.getItem(activeProjectKey)),
       ) || list[0];
     const snap = next
       ? await api("projects/" + next.id + "/overview")
@@ -228,7 +242,7 @@ async function load(id?: string) {
     if (n !== seq) return;
     projects.value = list;
     s.value = snap;
-    if (next) localStorage.project = next.id;
+    if (next) localStorage.setItem(activeProjectKey, next.id);
     err.value = "";
     conflict.value = false;
   } catch (e) {
@@ -250,11 +264,44 @@ onMounted(async () => {
     await load();
   } catch (e) {
     if ((e as Error).message !== "请登录") error(e);
+  } finally {
+    initializing.value = false;
   }
   window.addEventListener("focus", () => {
     if (csrf.value && !mode.value && !editing.value && !busy.value) load();
   });
 });
+function resetDemo() {
+  if (
+    !demo ||
+    !window.confirm("恢复示例后，本浏览器中的演示修改将被清除。确定恢复？")
+  ) return;
+  try {
+    demo.reset();
+    localStorage.removeItem(activeProjectKey);
+    reload();
+  } catch (e) {
+    error(e);
+  }
+}
+function viewDemoProof(batch: string) {
+  if (!demo || !s.value) return;
+  try {
+    const data = demo.proof(s.value.projectId, batch);
+    const [head, encoded] = data.split(",");
+    const mime = /^data:(image\/(?:png|jpeg|webp));base64$/.exec(head)?.[1];
+    if (!mime) throw Error("凭证格式无效");
+    const blob = new Blob(
+      [Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))],
+      { type: mime },
+    );
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    error(e);
+  }
+}
 function go(i: number, t = "预算明细") {
   editing.value = false;
   page.value = i;
@@ -428,10 +475,15 @@ const transaction = computed(() =>
       </div>
     </header>
     <main class="wrap">
+      <p class="demo-notice" v-if="demoMode">
+        公开演示 · 无需登录，数据仅保存在当前浏览器，请勿录入真实隐私信息。
+        <button v-if="err && !s" @click="resetDemo">恢复示例</button>
+      </p>
       <p class="warn" v-if="err && (!mode || !csrf)">
         {{ err }} <button v-if="csrf" @click="load()">重新加载</button>
       </p>
-      <div v-if="!csrf || !s" class="intro card">
+      <p v-if="initializing">正在准备演示项目…</p>
+      <div v-else-if="!csrf || !s" class="intro card">
         <img :src="assetUrl('home.png')" alt="住宅手绘图" />
         <article>
           <small>NESTORY　 /　 我的装修手册</small>
@@ -665,13 +717,17 @@ const transaction = computed(() =>
                 </p>
                 <div class="actions">
                   <a
-                    v-if="e.proof && !hide"
+                    v-if="e.proof && !hide && !demoMode"
                     :href="
                       apiUrl('projects/' + s.projectId + '/proofs/' + e.batch)
                     "
                     target="_blank"
                     >查看凭证</a
                   >
+                  <button
+                    v-else-if="e.proof && !hide && demoMode"
+                    @click="viewDemoProof(e.batch)"
+                  >查看凭证</button>
                   <button
                     v-if="e.state === 'pending'"
                     @click="open('确认入账', undefined, e)"
@@ -852,7 +908,8 @@ const transaction = computed(() =>
               >
                 隐藏金额 <span>{{ hide ? "开" : "关" }}</span>
               </button>
-              <button @click="api('logout', {}).then(reload).catch(error)">
+              <button v-if="demoMode" @click="resetDemo">恢复演示数据</button>
+              <button v-else @click="api('logout', {}).then(reload).catch(error)">
                 退出登录
               </button>
             </section></template

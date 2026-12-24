@@ -1,0 +1,587 @@
+// GitHub Pages only: a browser-local demo, never a substitute for server authorization.
+export const DEMO_STORAGE_KEY = "nestory:pages-demo:v1";
+const uid = () => crypto.randomUUID();
+const copy = (value) => JSON.parse(JSON.stringify(value));
+const today = () => new Date().toLocaleDateString("sv-SE");
+const stageDate = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return date.toLocaleDateString("sv-SE");
+};
+const require = (condition, message = "请检查填写内容", status = 422) => {
+  if (!condition) throw Object.assign(new Error(message), { status });
+};
+const money = (value, min = 0) => {
+  require(Number.isSafeInteger(value) && value >= min, "金额应为有效的整数分");
+  return value;
+};
+const optional = (value) => (value == null ? null : money(value));
+const name = (value) => {
+  require(typeof value === "string" &&
+    value.trim() &&
+    value.length <= 100, "请填写有效名称");
+  return value.trim();
+};
+const date = (value) => {
+  require(typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().startsWith(value), "请选择有效日期");
+  return value;
+};
+const sum = (items, fn) => items.reduce((n, item) => n + fn(item), 0);
+const find = (items, id) => {
+  const item = items.find((x) => x.id === id);
+  require(item, "记录不可用", 404);
+  return item;
+};
+const project = (id, title, budget) => ({
+  id,
+  name: title,
+  budget,
+  revision: 0,
+  spaces: [],
+  categories: [],
+  expenses: [],
+  entries: [],
+  plans: [],
+  purchases: [],
+  offers: [],
+  audit: [],
+  allocations: [],
+  proofs: {},
+});
+const expense = (id, title, category, space, plan, estimate, confirmed) => ({
+  id,
+  name: title,
+  category,
+  space,
+  plan,
+  estimate,
+  confirmed,
+});
+const purchase = (
+  id,
+  title,
+  space,
+  spec = "",
+  deadline = null,
+  reference = null,
+) => ({
+  id,
+  name: title,
+  space,
+  spec,
+  deadline,
+  reference,
+  owned: null,
+  selected: null,
+  reason: "",
+});
+const offer = (id, item, title, total, fields = {}) => ({
+  id,
+  item,
+  name: title,
+  total,
+  brand: "",
+  vendor: "",
+  unit: "",
+  qty: "",
+  day: today(),
+  params: "",
+  note: "",
+  link: "",
+  mode: "direct",
+  price: 0,
+  shipping: 0,
+  install: 0,
+  discount: 0,
+  ...fields,
+});
+function seed() {
+  const p = project("demo-project", "示例装修项目", 12000000);
+  p.spaces = [
+    { id: "living", name: "客厅" },
+    { id: "bedroom", name: "卧室" },
+    { id: "kitchen", name: "厨房" },
+  ];
+  p.categories = [
+    { id: "work", name: "基础装修", parent: null },
+    { id: "material", name: "主材", parent: null },
+    { id: "furniture", name: "家具软装", parent: null },
+  ];
+  p.expenses = [
+    expense("demo-work", "基础施工", "work", null, 4500000, null, 4200000),
+    expense("demo-tile", "地砖", "material", "living", 1000000, null, 850000),
+    expense("demo-sofa", "沙发", "furniture", "living", 600000, 580000, null),
+  ];
+  p.entries = [
+    {
+      id: "demo-payment",
+      expense: "demo-work",
+      batch: "demo-batch",
+      kind: "payment",
+      state: "posted",
+      amount: 1800000,
+      day: stageDate(-3),
+      cutoff: null,
+      proof: 0,
+      detail_json: JSON.stringify({ note: "示例首期付款" }),
+    },
+  ];
+  p.plans = [
+    {
+      id: "demo-plan",
+      day: stageDate(7),
+      expense: "demo-tile",
+      amount: 850000,
+      done: 0,
+    },
+  ];
+  p.purchases = [
+    purchase("demo-buy", "客厅窗帘", "living", "遮光、易清洁", stageDate(14)),
+  ];
+  p.offers = [
+    offer("demo-offer-a", "demo-buy", "方案 A", 180000, {
+      brand: "示例品牌 A",
+      vendor: "示例商家 A",
+      unit: "套",
+      qty: "1",
+      params: "面料=棉麻\n遮光率=85%",
+    }),
+    offer("demo-offer-b", "demo-buy", "方案 B", 220000, {
+      brand: "示例品牌 B",
+      vendor: "示例商家 B",
+      unit: "套",
+      qty: "1",
+      params: "面料=涤纶\n遮光率=95%",
+    }),
+  ];
+  return { version: 1, projects: [p], receipts: {} };
+}
+function overview(p) {
+  const expenses = p.expenses.map((x) => {
+    const net = sum(
+      p.entries.filter((e) => e.expense === x.id && e.state === "posted"),
+      (e) => (e.kind === "refund" ? -e.amount : e.amount),
+    );
+    return {
+      ...x,
+      net,
+      due: x.confirmed === null ? 0 : Math.max(x.confirmed - net, 0),
+      over: x.confirmed === null ? 0 : Math.max(net - x.confirmed, 0),
+      forecast: x.confirmed ?? Math.max(x.estimate ?? x.plan ?? 0, net),
+      gap: x.confirmed === null && x.estimate === null && x.plan === null,
+    };
+  });
+  const total = (key) => sum(expenses, (x) => x[key] ?? 0);
+  const forecast = total("forecast");
+  const { proofs, id, ...data } = p;
+  return {
+    ...data,
+    projectId: id,
+    expenses,
+    forecast,
+    netPaid: total("net"),
+    outstanding: total("due"),
+    overpaid: total("over"),
+    remaining: p.budget === null ? null : p.budget - forecast,
+    unallocated: p.budget === null ? null : p.budget - total("plan"),
+    incomplete: expenses.some((x) => x.gap),
+    unpriced: expenses.filter((x) => x.confirmed === null).length,
+  };
+}
+const leaf = (p, id) => {
+  find(p.categories, id);
+  require(!p.categories.some((x) => x.parent === id), "请选择末级分类");
+  return id;
+};
+const spaceId = (p, id) => (id ? find(p.spaces, id).id : null);
+const text = (value = "", limit = 500) => {
+  require(typeof value === "string" && value.length <= limit, "请检查文本长度");
+  return value.trim();
+};
+function writePurchase(p, id, op, b, reason, rid) {
+  const item = id ? find(p.purchases, id) : null;
+  if (!op) {
+    const reference = b.reference ? find(p.expenses, b.reference).id : null;
+    require(!reference ||
+      !p.purchases.some(
+        (x) => x.owned === reference,
+      ), "此费用已专用于另一采购项");
+    require(!item?.owned || !reference, "已有独立费用");
+    const fields = {
+      name: name(b.name),
+      space: spaceId(p, b.space),
+      spec: text(b.spec),
+      deadline: b.deadline ? date(b.deadline) : null,
+      reference,
+    };
+    if (item) Object.assign(item, fields);
+    else
+      p.purchases.push(
+        purchase(
+          rid,
+          fields.name,
+          fields.space,
+          fields.spec,
+          fields.deadline,
+          fields.reference,
+        ),
+      );
+    return item;
+  }
+  require(item, "采购项不可用", 404);
+  if (op === "offers") {
+    const fields = {};
+    for (const k of [
+      "brand",
+      "vendor",
+      "unit",
+      "note",
+      "params",
+      "link",
+      "qty",
+    ])
+      fields[k] = text(b[k], ["params", "link"].includes(k) ? 2000 : 500);
+    if (fields.link)
+      require(/^https?:\/\/[^\s]+$/i.test(fields.link) &&
+        URL.canParse(fields.link), "请填写有效的网页链接");
+    if (fields.qty) {
+      require(/^\d{1,9}(\.\d{1,3})?$/.test(fields.qty) &&
+        Number(fields.qty) > 0, "数量须为正数，最多三位小数");
+      fields.qty = String(Number(fields.qty));
+    }
+    const keys = fields.params
+      .split("\n")
+      .filter((x) => x.trim())
+      .map((x) => {
+        const [k, ...v] = x.split("=");
+        require(k.trim() && v.join("=").trim(), "参数请按每行 名称=内容 填写");
+        return k.trim();
+      });
+    require(new Set(keys).size === keys.length, "参数名称重复");
+    fields.day = date(b.day);
+    fields.mode = b.mode;
+    let total;
+    if (b.mode === "parts") {
+      require(fields.qty && fields.unit, "请填写数量和单位");
+      for (const k of ["price", "shipping", "install", "discount"])
+        fields[k] = money(b[k]);
+      total = money(
+        Number(
+          (BigInt(fields.price) *
+            BigInt(Math.round(Number(fields.qty) * 1000)) +
+            500n) /
+            1000n +
+            BigInt(fields.shipping) +
+            BigInt(fields.install) -
+            BigInt(fields.discount),
+        ),
+      );
+    } else {
+      require(b.mode === "direct");
+      total = optional(b.total);
+    }
+    p.offers.push(offer(rid, id, name(b.name), total, fields));
+    return null;
+  }
+  const selected = find(p.offers, b.offer);
+  require(selected.item === id, "方案不属于该采购项");
+  require(reason, "请填写原因");
+  if (op === "select") {
+    item.selected = selected.id;
+    item.reason = reason;
+    return null;
+  }
+  require(op === "apply" &&
+    item.selected === selected.id &&
+    selected.total !== null &&
+    b.total === selected.total, "请核对所选方案及金额");
+  require(!item.reference, "请先核对现有关联费用，避免重复计费");
+  const previous = item.owned ? find(p.expenses, item.owned) : null;
+  if (previous) previous.confirmed = selected.total;
+  else {
+    p.expenses.push(
+      expense(
+        rid,
+        item.name,
+        leaf(p, b.category),
+        item.space,
+        null,
+        null,
+        selected.total,
+      ),
+    );
+    item.owned = rid;
+  }
+  return previous;
+}
+function checkBatches(p, before, reason) {
+  for (const entry of p.entries.filter((x) => x.kind !== "refund")) {
+    const used = sum(
+      p.allocations.filter(
+        (a) =>
+          a.original === entry.id &&
+          find(p.entries, a.refund).state === "posted",
+      ),
+      (a) => a.amount,
+    );
+    require(used <=
+      (entry.state === "posted"
+        ? entry.amount
+        : 0), "超出可退余额或原款已有退款，请核对");
+  }
+  const now = overview(p);
+  require(reason ||
+    now.expenses.every(
+      (x, i) => x.over <= before.expenses[i].over,
+    ), "发生超付，请填写原因");
+}
+function writeBatch(p, id, op, b, reason, rid) {
+  const before = overview(p);
+  if (id) {
+    const entries = p.entries.filter((x) => x.batch === id);
+    require(entries.length, "记录不可用", 404);
+    require(op === "post" || op === "void");
+    require(entries.every((x) =>
+      op === "post" ? x.state === "pending" : x.state !== "void",
+    ), "状态已变更");
+    if (op === "void") require(reason, "作废须填写原因");
+    for (const entry of entries)
+      entry.state = op === "post" ? "posted" : "void";
+  } else {
+    const { total, lines, kind, state } = b;
+    require(
+      ["payment", "refund", "opening"].includes(kind) &&
+        ["pending", "posted"].includes(state),
+    );
+    require(Array.isArray(lines) &&
+      lines.length &&
+      sum(lines, (x) => money(x.amount, 1)) ===
+        money(total, 1), "拆分合计与总额不符");
+    if (b.proof) {
+      require(/^data:image\/(png|jpeg|webp);base64,[\w+/=]+$/.test(
+        b.proof,
+      ), "凭证仅支持 PNG、JPEG、WebP");
+      require(b.proof.length <=
+        (4 * 1024 * 1024 * 4) / 3 + 100, "凭证最大 4 MB");
+      p.proofs[rid] = b.proof;
+    }
+    for (const line of lines) {
+      find(p.expenses, line.expenseId);
+      const eid = uid();
+      if (kind === "refund") {
+        require(Array.isArray(line.allocations) &&
+          sum(line.allocations, (a) => money(a.amount, 1)) ===
+            line.amount, "请核对退款分配");
+        for (const a of line.allocations) {
+          const original = find(p.entries, a.originalId);
+          require(original.kind !== "refund" &&
+            original.expense === line.expenseId &&
+            original.state === "posted", "原付款无效");
+          p.allocations.push({
+            expense: line.expenseId,
+            original: original.id,
+            refund: eid,
+            amount: a.amount,
+          });
+        }
+      }
+      p.entries.unshift({
+        id: eid,
+        expense: line.expenseId,
+        batch: rid,
+        kind,
+        state,
+        amount: line.amount,
+        day: kind === "opening" ? null : date(b.day),
+        cutoff: kind === "opening" ? date(b.cutoff) : null,
+        proof: b.proof ? 1 : 0,
+        detail_json: JSON.stringify({ note: b.note, reason: b.reason }),
+      });
+    }
+  }
+  checkBatches(p, before, reason);
+}
+export function createDemoApi(storage) {
+  const persist = (state) => {
+    try {
+      storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      throw new Error(
+        "浏览器演示存储空间不足或不可用，请减少凭证大小或恢复演示数据",
+      );
+    }
+  };
+  const read = () => {
+    const saved = storage.getItem(DEMO_STORAGE_KEY);
+    if (!saved) {
+      const state = seed();
+      persist(state);
+      return state;
+    }
+    try {
+      const state = JSON.parse(saved);
+      require(
+        state.version === 1 && Array.isArray(state.projects) && state.receipts,
+      );
+      return state;
+    } catch {
+      throw new Error("演示数据无法读取，请恢复演示数据");
+    }
+  };
+  return {
+    async request(path, body, method = "POST", key = "", version = 0) {
+      if (path === "session") return { csrf: "pages-demo" };
+      const [, projectId, type, id, op] = path.split("/");
+      require(path === "projects" ||
+        path.startsWith("projects/"), "演示接口不存在", 404);
+      // Hash request content before reading state so attachments are not duplicated.
+      const signature =
+        body === undefined
+          ? ""
+          : Array.from(
+              new Uint8Array(
+                await crypto.subtle.digest(
+                  "SHA-256",
+                  new TextEncoder().encode(
+                    JSON.stringify([method, path, body]),
+                  ),
+                ),
+              ),
+              (byte) => byte.toString(16).padStart(2, "0"),
+            ).join("");
+      const state = read();
+      const p = projectId ? find(state.projects, projectId) : null;
+      if (body === undefined) {
+        if (!p)
+          return state.projects.map(({ id, name, revision }) => ({
+            id,
+            name,
+            revision,
+          }));
+        const view = overview(p);
+        return copy(
+          type === "expenses"
+            ? view.expenses
+            : type === "batches"
+              ? view.entries
+              : view,
+        );
+      }
+      const b = body;
+      require(b && typeof b === "object" && key, "缺少提交标识");
+      const receiptKey = (projectId || "projects") + ":" + key;
+      const receipt = state.receipts[receiptKey];
+      if (receipt) {
+        require(receipt.signature === signature, "同一提交标识内容不同", 409);
+        return receipt.result;
+      }
+      if (p)
+        require(p.revision ===
+          Number(version), "其他页面已修改项目，请刷新核对后重试", 412);
+      const rid =
+        type === "purchases" && ["offers", "apply"].includes(op)
+          ? uid()
+          : id || uid();
+      const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+      const before = p && id && p[type]?.find?.((x) => x.id === id);
+      const prior = before ? copy(before) : null;
+      let after = { ...b };
+      delete after.proof;
+      let savedProject = p;
+      let auditAction = type || "project";
+      let auditId = rid;
+      let auditBefore = prior;
+      if (!p) {
+        require(path === "projects");
+        savedProject = project(rid, name(b.name), optional(b.budget));
+        state.projects.unshift(savedProject);
+      } else if (!type && method === "PUT") {
+        p.name = name(b.name);
+        p.budget = optional(b.budget);
+      } else if (type === "spaces" && !id) {
+        p.spaces.push({ id: rid, name: name(b.name) });
+      } else if (type === "categories" && !id) {
+        if (b.parentId) {
+          find(p.categories, b.parentId);
+          require(!p.expenses.some(
+            (x) => x.category === b.parentId,
+          ), "已有费用的分类不能再增加子级");
+        }
+        p.categories.push({
+          id: rid,
+          name: name(b.name),
+          parent: b.parentId || null,
+        });
+      } else if (type === "expenses") {
+        const row = expense(
+          rid,
+          name(b.name),
+          leaf(p, b.categoryId),
+          spaceId(p, b.spaceId),
+          optional(b.plan),
+          optional(b.estimate),
+          optional(b.confirmed),
+        );
+        if (id) {
+          require(reason, "请填写修改原因");
+          Object.assign(find(p.expenses, id), row);
+        } else p.expenses.push(row);
+        after = row;
+      } else if (type === "plans") {
+        if (id) find(p.plans, id).done = +!!b.done;
+        else
+          p.plans.push({
+            id: rid,
+            expense: find(p.expenses, b.expenseId).id,
+            amount: money(b.amount, 1),
+            day: date(b.day),
+            done: 0,
+          });
+      } else if (type === "batches") {
+        writeBatch(p, id, op, b, reason, rid);
+      } else if (type === "purchases") {
+        const old =
+          op === "apply" && find(p.purchases, id).owned
+            ? copy(find(p.expenses, find(p.purchases, id).owned))
+            : null;
+        writePurchase(p, id, op, b, reason, rid);
+        if (op === "apply") {
+          auditAction = "expenses";
+          auditId = find(p.purchases, id).owned;
+          auditBefore = old;
+          after = copy(find(p.expenses, auditId));
+        }
+      } else require(false, "演示接口不存在", 404);
+      if (p) p.revision += 1;
+      savedProject.audit.unshift({
+        seq: savedProject.revision,
+        reason,
+        action: auditAction,
+        at_utc: new Date().toISOString(),
+        object_id: auditId,
+        before_json: JSON.stringify(auditBefore),
+        after_json: JSON.stringify(after),
+      });
+      const result = {
+        id: rid,
+        projectId: savedProject.id,
+        revision: savedProject.revision,
+      };
+      // A proof can be large; it is already stored separately. Do not duplicate it in receipts.
+      state.receipts[receiptKey] = { signature, result };
+      persist(state);
+      return result;
+    },
+    proof(projectId, batch) {
+      const data = find(read().projects, projectId).proofs[batch];
+      require(data, "没有凭证", 404);
+      return data;
+    },
+    reset() {
+      persist(seed());
+    },
+  };
+}

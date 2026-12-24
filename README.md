@@ -37,8 +37,8 @@ node server.mjs
 
 1. 在 GitHub 仓库的 Settings → Pages 中，将 Build and deployment 的 Source 设置为 GitHub Actions。
 2. 提交代码到主分支（master 或 main）；`.github/workflows/deploy-pages.yml` 自动执行锁定依赖安装、测试、构建及发布。也可在 Actions 页面手动触发。
-3. 如已有可供浏览器安全访问的 HTTPS API，可在 Settings → Secrets and variables → Actions → Variables 中配置 `VITE_API_BASE_URL`，值为服务的 HTTPS 来源（例如 `https://api.example.com`），不带 `/api/v1` 或其他路径，再重新执行部署。该值会进入公开前端产物，不得填入口令或密钥。
-4. 未配置 API 时只发布前端入口并明确提示不能登录。GitHub Pages 不运行 Node.js、SQLite 或凭证存储。当前后端继续使用同源 Cookie、Origin 和 CSRF 校验，尚未实现跨源部署。后续正式接入独立 API 时需配置 HTTPS、严格来源白名单、CORS 与同站 Cookie（建议同一注册域名下的自定义子域），并验证 Safari 登录及凭证下载。不要仅通过关闭安全校验或放宽 Cookie 来实现跨站登录。
+3. Pages 构建固定为公开演示模式，无需登录或配置 API；访问即进入合成示例项目。预算、资金流水、付款计划、采购和比价等已实现功能支持在浏览器中体验，修改保存在当前浏览器的独立存储中。换设备或清除站点数据不会同步；可在「我的」中恢复演示数据。凭证也仅保存在浏览器内，受浏览器容量限制，请勿填入真实隐私信息。
+4. 普通 `yarn build` 仍需使用原有口令登录与 Node.js、SQLite 同源 API。Pages 构建不读取 `VITE_API_BASE_URL`，不发起真实 API 请求。后续如另行部署正式在线服务，应使用普通构建并完成 HTTPS 与正式认证方案，不应将公开演示模式连接正式数据。
 
 在本地预览 Pages 构建：
 

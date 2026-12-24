@@ -1,13 +1,13 @@
 const rawApiOrigin = (import.meta.env.VITE_API_BASE_URL ?? "").trim();
 const pagesBuild = import.meta.env.MODE === "pages";
+// The public Pages site intentionally uses only browser-local demo data.
+export const demoMode = pagesBuild;
 
 function resolveApiOrigin(): { origin: string; error: string } {
   if (!rawApiOrigin) {
     return {
       origin: "",
-      error: pagesBuild
-        ? "线上 API 尚未配置，暂时无法登录。"
-        : "",
+      error: "",
     };
   }
 
@@ -34,11 +34,12 @@ function resolveApiOrigin(): { origin: string; error: string } {
   }
 }
 
-const apiConfig = resolveApiOrigin();
+const apiConfig = demoMode ? { origin: "", error: "" } : resolveApiOrigin();
 export const deploymentError = apiConfig.error;
 export const assetUrl = (path: string) => import.meta.env.BASE_URL + path;
 
 export function apiUrl(path: string) {
+  if (demoMode) throw new Error("演示模式不连接真实 API");
   if (deploymentError) throw new Error(deploymentError);
   return apiConfig.origin + "/api/v1/" + path;
 }
