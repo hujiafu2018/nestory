@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test tests/*.mjs",
     "build": "vue-tsc --noEmit && vite build",
+    "build:pages": "vue-tsc --noEmit && vite build --mode pages",
     "start": "node server.mjs"
   },
   "keywords": [],

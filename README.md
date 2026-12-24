@@ -28,3 +28,23 @@ node server.mjs
 修改源码后在项目根目录运行 npm ci、npm test、npm run build，再运行 npm start。浏览器回归需 Python Playwright 和 Chromium，设置 CHROMIUM 为可执行文件路径后运行 python tests/browser.py。测试占用 4188 端口，使用临时数据库。
 
 变更与验收范围见 CHANGELOG.md。测试环境为 Linux、Node.js 24 与无头 Chromium。未在 Windows、真实手机和 Safari 上执行。
+
+
+## GitHub Pages 前端部署（nestory）
+
+仓库建议命名为 `nestory`，项目站点默认地址为
+`https://<GitHub用户名>.github.io/nestory/`。本地构建及启动仍使用根路径和同源 API。
+
+1. 在 GitHub 仓库的 Settings → Pages 中，将 Build and deployment 的 Source 设置为 GitHub Actions。
+2. 提交代码到主分支（master 或 main）；`.github/workflows/deploy-pages.yml` 自动执行锁定依赖安装、测试、构建及发布。也可在 Actions 页面手动触发。
+3. 如已有可供浏览器安全访问的 HTTPS API，可在 Settings → Secrets and variables → Actions → Variables 中配置 `VITE_API_BASE_URL`，值为服务的 HTTPS 来源（例如 `https://api.example.com`），不带 `/api/v1` 或其他路径，再重新执行部署。该值会进入公开前端产物，不得填入口令或密钥。
+4. 未配置 API 时只发布前端入口并明确提示不能登录。GitHub Pages 不运行 Node.js、SQLite 或凭证存储。当前后端继续使用同源 Cookie、Origin 和 CSRF 校验，尚未实现跨源部署。后续正式接入独立 API 时需配置 HTTPS、严格来源白名单、CORS 与同站 Cookie（建议同一注册域名下的自定义子域），并验证 Safari 登录及凭证下载。不要仅通过关闭安全校验或放宽 Cookie 来实现跨站登录。
+
+在本地预览 Pages 构建：
+
+```powershell
+yarn build:pages
+yarn vite preview --mode pages
+```
+
+默认 Pages 前缀为 `/nestory/`；CI 自动按 configure-pages 返回的站点路径构建（含自定义域名场景）。普通 `yarn build` 不受影响。严禁将 `data/`、数据库、口令或凭证纳入 Git 或 Pages 构建产物。

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Purchases from "./Purchases.vue";
+import { apiUrl, assetUrl, deploymentError } from "./deployment";
 import { ref, computed, onMounted } from "vue";
 import {
   House,
@@ -190,11 +191,15 @@ async function api(
     "Idempotency-Key": requestKey,
     "If-Match": String(version),
   };
-  const r = await fetch("/api/v1/" + path, {
+  const r = await fetch(apiUrl(path), {
     method: data ? method : "GET",
+    credentials: "include",
     headers,
     body: JSON.stringify(data),
   });
+  if (!r.headers.get("content-type")?.includes("application/json")) {
+    throw Error("API 响应格式异常，请检查服务地址");
+  }
   const result = await r.json();
   if (!r.ok) {
     if (r.status === 401) csrf.value = "";
@@ -427,7 +432,7 @@ const transaction = computed(() =>
         {{ err }} <button v-if="csrf" @click="load()">重新加载</button>
       </p>
       <div v-if="!csrf || !s" class="intro card">
-        <img src="/home.png" alt="住宅手绘图" />
+        <img :src="assetUrl('home.png')" alt="住宅手绘图" />
         <article>
           <small>NESTORY　 /　 我的装修手册</small>
           <h1>{{ csrf ? "创建第一个项目" : "欢迎回家" }}</h1>
@@ -445,7 +450,8 @@ const transaction = computed(() =>
               placeholder="业主口令"
               required
               v-model="pw"
-            /><button class="primary">登录 <ArrowUpRight /></button>
+              :disabled="!!deploymentError"
+            /><button class="primary" :disabled="!!deploymentError">登录 <ArrowUpRight /></button>
           </form>
           <button v-else class="primary" @click="open('创建项目')">
             创建项目 <Plus />
@@ -661,7 +667,7 @@ const transaction = computed(() =>
                   <a
                     v-if="e.proof && !hide"
                     :href="
-                      '/api/v1/projects/' + s.projectId + '/proofs/' + e.batch
+                      apiUrl('projects/' + s.projectId + '/proofs/' + e.batch)
                     "
                     target="_blank"
                     >查看凭证</a
