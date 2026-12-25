@@ -188,3 +188,34 @@ test("Demo receipts and proofs remain browser local", async () => {
   assert.equal((await snap()).entries[0].proof, 1);
   assert.equal(store.getItem(DEMO_STORAGE_KEY).split(data).length, 2);
 });
+
+test("Personal opening import validates before writing and stays separate from demo", async () => {
+  const {importOpening, PERSONAL_KEY} = await import("../src/demo.mjs");
+  const store = storage(), demo = createDemoApi(store), local = createDemoApi(store, true);
+  const input = {
+    format: "nestory-opening-v1", name: "本机项目", day: "2026-01-01", budget: 900,
+    paid: 400, spaces: [], items: [{
+      category: "测试", name: "灯", plan: 900, confirmed: 700,
+      payments: [{amount: 400}], purchase: {selected: true, total: 700}
+    }],
+    stages: [{name: "施工", status: "active", progress: null, logs: []}]
+  };
+  await assert.rejects(local.request("projects"));
+  assert.throws(() => importOpening(store, JSON.stringify({...input, paid: 100})));
+  assert.throws(() => importOpening(store, "{"));
+  assert.equal(store.getItem(PERSONAL_KEY), null);
+  importOpening(store, JSON.stringify(input));
+  const saved = store.getItem(PERSONAL_KEY);
+  assert.throws(() => importOpening(store, JSON.stringify(input)));
+  assert.throws(() => local.reset());
+  demo.reset();
+  assert.equal(store.getItem(PERSONAL_KEY), saved);
+  const [p] = await local.request("projects");
+  const v = await local.request("projects/" + p.id + "/overview");
+  assert.equal(v.outstanding, 300);
+  assert.equal(v.netPaid, 400);
+  assert.equal(v.offers[0].id, v.purchases[0].selected);
+  assert.equal(v.purchases[0].reference, v.expenses[0].id);
+  assert.equal(v.construction.stages[0].status, "active");
+  assert.equal((await demo.request("projects"))[0].name, "示例装修项目");
+});

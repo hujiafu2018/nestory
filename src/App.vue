@@ -6,7 +6,7 @@ import {
   type ConstructionState,
 } from "../construction.mjs";
 import { apiUrl, assetUrl, deploymentError, demoMode } from "./deployment";
-import { createDemoApi } from "./demo.mjs";
+import { createDemoApi, importOpening, PERSONAL_KEY } from "./demo.mjs";
 import { ref, computed, onMounted } from "vue";
 import {
   House,
@@ -103,8 +103,36 @@ function prefs() {
   });
 }
 const reload = () => window.location.reload();
-const demo = demoMode ? createDemoApi(localStorage) : undefined;
-const activeProjectKey = demoMode ? "nestory:pages-demo:project" : "project";
+const personal = demoMode && new URLSearchParams(location.search).has("personal");
+const demo = demoMode ? createDemoApi(localStorage, personal) : undefined;
+const activeProjectKey = personal ? PERSONAL_KEY + ":project" : demoMode ? "nestory:pages-demo:project" : "project";
+const hasPersonal = ref(demoMode && !!localStorage.getItem(PERSONAL_KEY));
+const picker = ref<HTMLInputElement>();
+function switchData(privateMode: boolean) {
+  location.assign(location.pathname + (privateMode ? "?personal" : ""));
+}
+function removePersonal() {
+  if (!personal || !confirm("移除本浏览器的个人清单？导入后的修改将丢失，请确认已保留原文件。")) return;
+  localStorage.removeItem(PERSONAL_KEY);
+  localStorage.removeItem(activeProjectKey);
+  switchData(false);
+}
+async function importFile() {
+  const file = picker.value?.files?.[0];
+  if (!file || busy.value || !demo || personal) return;
+  picker.value!.value = "";
+  busy.value = true;
+  try {
+    if (file.size > 1000000) throw Error("清单超过 1 MB");
+    importOpening(localStorage, await file.text());
+    switchData(true);
+  } catch (e) {
+    hasPersonal.value = !!localStorage.getItem(PERSONAL_KEY);
+    err.value = e instanceof SyntaxError || e instanceof TypeError ? "无法读取，请选择 Nestory 期初清单 JSON 文件" : (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
 const csrf = ref(demoMode ? "pages-demo" : ""),
   pw = ref(""),
   page = ref(0),
@@ -504,8 +532,17 @@ const transaction = computed(() =>
     </header>
     <main class="wrap">
       <p class="demo-notice" v-if="demoMode">
-        公开演示 · 无需登录，数据仅保存在当前浏览器，请勿录入真实隐私信息。
-        <button v-if="err && !s" @click="resetDemo">恢复示例</button>
+        <template v-if="personal">
+          个人清单仅存此浏览器，清除网站数据后会丢失。
+          <button @click="switchData(false)">返回演示</button>
+        </template>
+        <template v-else>
+          公开演示 · 修改仅存此浏览器
+          <button v-if="hasPersonal" @click="switchData(true)">打开个人清单</button>
+          <button v-else :disabled="busy" @click="picker?.click()">导入个人清单</button>
+          <input ref="picker" type="file" hidden style="display:none" accept=".json,application/json" @change="importFile" />
+          <button v-if="err && !s" @click="resetDemo">恢复示例</button>
+        </template>
       </p>
       <p class="warn" v-if="err && (!mode || !csrf)">
         {{ err }} <button v-if="csrf" @click="load()">重新加载</button>
@@ -986,7 +1023,8 @@ const transaction = computed(() =>
               >
                 隐藏金额 <span>{{ hide ? "开" : "关" }}</span>
               </button>
-              <button v-if="demoMode" @click="resetDemo">恢复演示数据</button>
+              <button v-if="personal" @click="removePersonal">移除此设备上的个人清单</button>
+              <button v-else-if="demoMode" @click="resetDemo">恢复演示数据</button>
               <button
                 v-else
                 @click="api('logout', {}).then(reload).catch(error)"

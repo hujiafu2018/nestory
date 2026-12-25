@@ -408,10 +408,78 @@ function writeBatch(p, id, op, b, reason, rid) {
   }
   checkBatches(p, before, reason);
 }
-export function createDemoApi(storage) {
+export const PERSONAL_KEY = "nestory:personal:v1";
+
+export function importOpening(storage, raw) {
+  require(!storage.getItem(PERSONAL_KEY), "已有个人清单，未覆盖");
+  require(raw.length <= 1000000, "清单过大");
+  const input = JSON.parse(raw);
+  require(input.format === "nestory-opening-v1" && Array.isArray(input.items) &&
+    input.items.length && input.items.length <= 500 && Array.isArray(input.stages) &&
+    input.stages.length <= 100 && Array.isArray(input.spaces), "请选择 Nestory 期初清单");
+  const p = project(uid(), name(input.name), money(input.budget));
+  const day = date(input.day);
+  p.spaces = input.spaces.map(s => ({ id: uid(), name: name(s) }));
+  let count = 0;
+  for (const row of input.items) {
+    const category = name(row.category);
+    let c = p.categories.find(x => x.name === category);
+    if (!c) {
+      c = { id: uid(), name: category, parent: null };
+      p.categories.push(c);
+    }
+    const e = expense(uid(), name(row.name), c.id, null, optional(row.plan), null, optional(row.confirmed));
+    p.expenses.push(e);
+    require(Array.isArray(row.payments));
+    for (const payment of row.payments) {
+      require(++count <= 1000, "流水过多");
+      p.entries.unshift({
+        id: uid(), expense: e.id, batch: uid(), kind: "opening", state: "posted",
+        amount: money(payment.amount, 1), day: null, cutoff: day, proof: 0,
+        detail_json: JSON.stringify({note: text(payment.note)}),
+      });
+    }
+    const item = row.purchase;
+    if (item) {
+      const t = purchase(uid(), e.name, null, text(item.spec), null, e.id);
+      p.purchases.push(t);
+      require(typeof item.selected === "boolean");
+      if (item.selected) {
+        t.selected = uid();
+        t.reason = "期初清单已选定";
+        p.offers.push(offer(t.selected, t.id, e.name, optional(item.total), {
+          day, note: text(item.note),
+        }));
+      }
+    }
+  }
+  const change = b => {
+    const result = changeConstruction(p.construction, b, {uid, spaces: p.spaces});
+    p.construction = result.state;
+    return result.id;
+  };
+  for (const stage of input.stages) {
+    const stageId = change({action: "stage", name: stage.name, note: stage.note,
+      required: false, order: (p.construction.stages.length + 1) * 10});
+    require(["planned","active","completed"].includes(stage.status));
+    const status = {action: "status", stageId, status: stage.status,
+      progress: stage.progress, actualEnd: stage.actualEnd};
+    if (stage.status !== "completed") change(status);
+    require(Array.isArray(stage.logs) && stage.logs.length <= 30);
+    for (const log of stage.logs)
+      change({action: "log", stageId, day: log.day, content: log.content});
+    if (stage.status === "completed") change(status);
+  }
+  const view = overview(p);
+  require(view.netPaid === money(input.paid) && view.unallocated === 0, "清单合计不一致");
+  storage.setItem(PERSONAL_KEY, JSON.stringify({version: 1, projects: [p], receipts: {}}));
+}
+
+export function createDemoApi(storage, personal = false) {
+  const storageKey = personal ? PERSONAL_KEY : DEMO_STORAGE_KEY;
   const persist = (state) => {
     try {
-      storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+      storage.setItem(storageKey, JSON.stringify(state));
     } catch {
       throw new Error(
         "浏览器演示存储空间不足或不可用，请减少凭证大小或恢复演示数据",
@@ -419,8 +487,9 @@ export function createDemoApi(storage) {
     }
   };
   const read = () => {
-    const saved = storage.getItem(DEMO_STORAGE_KEY);
+    const saved = storage.getItem(storageKey);
     if (!saved) {
+      require(!personal, "未找到个人清单，请返回演示页导入");
       const state = seed();
       persist(state);
       return state;
@@ -603,6 +672,7 @@ export function createDemoApi(storage) {
       return data;
     },
     reset() {
+      require(!personal, "个人清单不能重置为示例");
       persist(seed());
     },
   };
