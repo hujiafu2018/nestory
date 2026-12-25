@@ -1,4 +1,9 @@
 import { migration, purchase } from "./purchase.mjs";
+import {
+  constructionMigration,
+  emptyConstruction,
+  changeConstruction,
+} from "./construction.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID as uuid, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -47,6 +52,11 @@ export function ledger(file) {
   db.exec(`CREATE TABLE IF NOT EXISTS plans(p TEXT,id TEXT,expense TEXT,amount INTEGER,day TEXT,done INTEGER DEFAULT 0,PRIMARY KEY(p,id),FOREIGN KEY(p,expense) REFERENCES expenses(p,id));
  CREATE TABLE IF NOT EXISTS proofs(p TEXT,batch TEXT,data BLOB,mime TEXT,PRIMARY KEY(p,batch),FOREIGN KEY(p,batch) REFERENCES batches(p,id));`);
   db.exec(migration);
+  db.exec(constructionMigration);
+  const construction = (p) => {
+    const row = get("select data from construction_state where p=?", p);
+    return row ? JSON.parse(row.data) : emptyConstruction();
+  };
   function project(actor, p) {
     const row = get(
       "select * from projects where id=? and owner_id=?",
@@ -119,6 +129,7 @@ export function ledger(file) {
       spaces: rows("spaces"),
       categories: rows("categories"),
       plans: rows("plans"),
+      construction: construction(p),
       allocations: rows("allocations"),
       audit: rows("audit").reverse(),
     };
@@ -153,7 +164,7 @@ export function ledger(file) {
           412,
         );
       check(path.split("/").length <= 5, "路径错误", 404);
-      const rid =
+      let rid =
           t === "purchases" && ["offers", "apply"].includes(op)
             ? uuid()
             : id || uuid(),
@@ -245,6 +256,27 @@ export function ledger(file) {
             ...fields,
             fields[3],
           );
+      } else if (t === "construction" && !id && method === "POST") {
+        const change = changeConstruction(construction(p), b, {
+          uid: uuid,
+          spaces: all("select id from spaces where p=?", p),
+          savePhoto: (id, photo) =>
+            run(
+              "insert into construction_photos values(?,?,?,?)",
+              p,
+              id,
+              photo.mime,
+              photo.bytes,
+            ),
+        });
+        run(
+          "insert into construction_state values(?,?) on conflict(p) do update set data=excluded.data",
+          p,
+          JSON.stringify(change.state),
+        );
+        rid = change.id;
+        before = change.before;
+        after = { ...change.after, action: b.action };
       } else if (t === "purchases") {
         const change = purchase({
           p,
@@ -431,6 +463,16 @@ export function ledger(file) {
       project(a, p);
       const f = get("select * from proofs where p=? and batch=?", p, id);
       check(f, "没有凭证", 404);
+      return f;
+    },
+    constructionPhoto(a, p, id) {
+      project(a, p);
+      const f = get(
+        "select mime,data from construction_photos where p=? and id=?",
+        p,
+        id,
+      );
+      check(f, "没有照片", 404);
       return f;
     },
   };

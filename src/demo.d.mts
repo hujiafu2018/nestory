@@ -8,5 +8,6 @@ export function createDemoApi(storage: Pick<Storage, "getItem" | "setItem">): {
     version?: number,
   ): Promise<any>;
   proof(projectId: string, batch: string): string;
+  constructionPhoto(projectId: string, id: string): string;
   reset(): void;
 };

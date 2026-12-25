@@ -1,4 +1,5 @@
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
+import { emptyConstruction, changeConstruction } from "../construction.mjs";
 export const DEMO_STORAGE_KEY = "nestory:pages-demo:v1";
 const uid = () => crypto.randomUUID();
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -50,6 +51,8 @@ const project = (id, title, budget) => ({
   audit: [],
   allocations: [],
   proofs: {},
+  construction: emptyConstruction(),
+  constructionPhotos: {},
 });
 const expense = (id, title, category, space, plan, estimate, confirmed) => ({
   id,
@@ -176,9 +179,10 @@ function overview(p) {
   });
   const total = (key) => sum(expenses, (x) => x[key] ?? 0);
   const forecast = total("forecast");
-  const { proofs, id, ...data } = p;
+  const { proofs, constructionPhotos, id, ...data } = p;
   return {
     ...data,
+    construction: p.construction || emptyConstruction(),
     projectId: id,
     expenses,
     forecast,
@@ -481,7 +485,7 @@ export function createDemoApi(storage) {
       if (p)
         require(p.revision ===
           Number(version), "其他页面已修改项目，请刷新核对后重试", 412);
-      const rid =
+      let rid =
         type === "purchases" && ["offers", "apply"].includes(op)
           ? uid()
           : id || uid();
@@ -542,6 +546,19 @@ export function createDemoApi(storage) {
           });
       } else if (type === "batches") {
         writeBatch(p, id, op, b, reason, rid);
+      } else if (type === "construction" && !id && method === "POST") {
+        const change = changeConstruction(p.construction, b, {
+          uid,
+          spaces: p.spaces,
+          savePhoto: (id, _photo, data) => {
+            (p.constructionPhotos ||= {})[id] = data;
+          },
+        });
+        p.construction = change.state;
+        rid = change.id;
+        auditId = rid;
+        auditBefore = change.before;
+        after = { ...change.after, action: b.action };
       } else if (type === "purchases") {
         const old =
           op === "apply" && find(p.purchases, id).owned
@@ -578,6 +595,11 @@ export function createDemoApi(storage) {
     proof(projectId, batch) {
       const data = find(read().projects, projectId).proofs[batch];
       require(data, "没有凭证", 404);
+      return data;
+    },
+    constructionPhoto(projectId, id) {
+      const data = find(read().projects, projectId).constructionPhotos?.[id];
+      require(data, "没有照片", 404);
       return data;
     },
     reset() {

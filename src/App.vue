@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import Purchases from "./Purchases.vue";
+import Construction from "./Construction.vue";
+import {
+  constructionSummary,
+  type ConstructionState,
+} from "../construction.mjs";
 import { apiUrl, assetUrl, deploymentError, demoMode } from "./deployment";
 import { createDemoApi } from "./demo.mjs";
 import { ref, computed, onMounted } from "vue";
@@ -50,6 +55,7 @@ type Snapshot = Pick<
   "offers" | "purchases"
 > & {
   projectId: string;
+  construction: ConstructionState;
   name: string;
   revision: number;
   budget: number | null;
@@ -160,6 +166,14 @@ const plans = computed(
       .filter((x) => !x.done)
       .sort((a, b) => a.day.localeCompare(b.day)) || [],
 );
+const work = computed(() =>
+  s.value ? constructionSummary(s.value.construction) : null,
+);
+const constructionTab = ref("阶段");
+function goConstruction(tab = "阶段") {
+  constructionTab.value = tab;
+  go(3);
+}
 const kind = (e: Entry) =>
   e.kind === "refund" ? "退款" : e.kind === "opening" ? "期初" : "付款";
 const state = (e: Entry) =>
@@ -275,7 +289,8 @@ function resetDemo() {
   if (
     !demo ||
     !window.confirm("恢复示例后，本浏览器中的演示修改将被清除。确定恢复？")
-  ) return;
+  )
+    return;
   try {
     demo.reset();
     localStorage.removeItem(activeProjectKey);
@@ -284,10 +299,12 @@ function resetDemo() {
     error(e);
   }
 }
-function viewDemoProof(batch: string) {
+function viewDemoProof(batch: string, construction = false) {
   if (!demo || !s.value) return;
   try {
-    const data = demo.proof(s.value.projectId, batch);
+    const data = construction
+      ? demo.constructionPhoto(s.value.projectId, batch)
+      : demo.proof(s.value.projectId, batch);
     const [head, encoded] = data.split(",");
     const mime = /^data:(image\/(?:png|jpeg|webp));base64$/.exec(head)?.[1];
     if (!mime) throw Error("凭证格式无效");
@@ -302,9 +319,20 @@ function viewDemoProof(batch: string) {
     error(e);
   }
 }
+function viewConstructionPhoto(id: string) {
+  if (!s.value) return;
+  if (demo) viewDemoProof(id, true);
+  else
+    window.open(
+      apiUrl("projects/" + s.value.projectId + "/construction-photos/" + id),
+      "_blank",
+      "noopener,noreferrer",
+    );
+}
 function go(i: number, t = "预算明细") {
   editing.value = false;
   page.value = i;
+  if (i !== 3) constructionTab.value = "阶段";
   sub.value = t;
   filter.value = "";
   window.scrollTo(0, 0);
@@ -503,7 +531,9 @@ const transaction = computed(() =>
               required
               v-model="pw"
               :disabled="!!deploymentError"
-            /><button class="primary" :disabled="!!deploymentError">登录 <ArrowUpRight /></button>
+            /><button class="primary" :disabled="!!deploymentError">
+              登录 <ArrowUpRight />
+            </button>
           </form>
           <button v-else class="primary" @click="open('创建项目')">
             创建项目 <Plus />
@@ -529,7 +559,15 @@ const transaction = computed(() =>
             <div v-if="!page" class="hero">
               <div>
                 <small>项目进度</small>
-                <h2>{{ s.entries.length ? "记账中" : "筹备中" }}</h2>
+                <h2>
+                  {{
+                    work?.total
+                      ? `${work.completed} / ${work.total} 阶段完成`
+                      : s.entries.length
+                        ? "记账中"
+                        : "筹备中"
+                  }}
+                </h2>
                 <p>
                   {{ s.spaces.length }} 个空间 · {{ s.expenses.length }} 项费用
                 </p>
@@ -547,8 +585,7 @@ const transaction = computed(() =>
               <div class="row">
                 <strong>{{
                   s.incomplete ? "结余上限 · 估算待补全" : "预计剩余预算"
-                }}</strong
-                ><button @click="open('项目设置')">
+                }}</strong><button @click="open('项目设置')">
                   总预算 {{ fmt(s.budget) }} <ChevronRight />
                 </button>
               </div>
@@ -614,6 +651,38 @@ const transaction = computed(() =>
             </div>
           </section>
           <section v-if="!page">
+            <div
+              class="card"
+              v-if="work?.total || work?.issues || work?.inspections"
+            >
+              <div class="row">
+                <h2>施工进展</h2>
+                <button @click="goConstruction()">
+                  查看阶段 <ChevronRight />
+                </button>
+              </div>
+              <p>
+                总体进度
+                {{ work?.progress === null ? "待补全" : work?.progress + "%" }}
+              </p>
+              <div v-if="work?.progress !== null" class="bar">
+                <i :style="{ width: work?.progress + '%' }" />
+              </div>
+              <button
+                v-if="work?.issues"
+                class="line"
+                @click="goConstruction('整改')"
+              >
+                {{ work.issues }} 项待整改 / 复验 <ChevronRight />
+              </button>
+              <button
+                v-if="work?.inspections"
+                class="line"
+                @click="goConstruction('验收')"
+              >
+                {{ work.inspections }} 场未完成验收 <ChevronRight />
+              </button>
+            </div>
             <div class="card">
               <div class="row">
                 <h2>待处理事项</h2>
@@ -704,8 +773,8 @@ const transaction = computed(() =>
               <p v-if="!s.entries.length">暂无流水</p>
               <article class="record" v-for="e in s.entries">
                 <div class="row">
-                  <b>{{ exp(e.expense)?.name }}</b
-                  >{{ kind(e) }} {{ fmt(e.amount) }}
+                  <b>{{ exp(e.expense)?.name }}</b>{{ kind(e) }}
+                  {{ fmt(e.amount) }}
                 </div>
                 <small
                   >{{ e.day || e.cutoff }} · {{ state(e) }} ·
@@ -727,7 +796,9 @@ const transaction = computed(() =>
                   <button
                     v-else-if="e.proof && !hide && demoMode"
                     @click="viewDemoProof(e.batch)"
-                  >查看凭证</button>
+                  >
+                    查看凭证
+                  </button>
                   <button
                     v-if="e.state === 'pending'"
                     @click="open('确认入账', undefined, e)"
@@ -804,8 +875,7 @@ const transaction = computed(() =>
                 )"
               >
                 <div class="row">
-                  <b>{{ x.name }}</b
-                  ><strong>{{
+                  <b>{{ x.name }}</b><strong>{{
                     x.confirmed === null ? "未定价" : fmt(x.confirmed)
                   }}</strong>
                 </div>
@@ -846,10 +916,18 @@ const transaction = computed(() =>
             "
             @refresh="load()"
           />
-          <section class="card" v-if="page === 3">
-            <h2>施工与验收</h2>
-            <p>施工阶段、日志与复验将在 C 批次接入。</p>
-          </section>
+          <Construction
+            v-if="page === 3"
+            :key="s.projectId + constructionTab"
+            :c="s.construction"
+            :spaces="s.spaces"
+            :revision="s.revision"
+            :initial-tab="constructionTab"
+            :send="sendPurchase"
+            :view-photo="viewConstructionPhoto"
+            @editing="editing = $event"
+            @refresh="load()"
+          />
           <template v-if="page === 4"
             ><section class="card">
               <h2>项目管理 · 所有者</h2>
@@ -909,7 +987,10 @@ const transaction = computed(() =>
                 隐藏金额 <span>{{ hide ? "开" : "关" }}</span>
               </button>
               <button v-if="demoMode" @click="resetDemo">恢复演示数据</button>
-              <button v-else @click="api('logout', {}).then(reload).catch(error)">
+              <button
+                v-else
+                @click="api('logout', {}).then(reload).catch(error)"
+              >
                 退出登录
               </button>
             </section></template

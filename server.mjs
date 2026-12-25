@@ -60,6 +60,7 @@ createServer(async(req,res)=>{
  if(path==='projects')return json(store.list(actor))
  const [,p,t,id]=path.split('/')
  if(t==='proofs'){const f=store.proof(actor,p,id);res.setHeader('Content-Type',f.mime);return res.end(Buffer.from(f.data))}
+ if(t==='construction-photos'){const f=store.constructionPhoto(actor,p,id);res.setHeader('Content-Type',f.mime);return res.end(Buffer.from(f.data))}
  const s=store.snapshot(actor,p)
  return json(t==='expenses'?s.expenses:t==='batches'?s.entries:s)
  }
