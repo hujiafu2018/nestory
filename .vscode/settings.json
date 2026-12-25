@@ -4,7 +4,7 @@
       "previewLimit": 100,
       "driver": "SQLite",
       "name": "Nestory",
-      "database": "${workspaceFolder:Nestory_V0.1_B1}/data/nestory.db"
+      "database": "${workspaceFolder:nestory}/data/nestory.db"
     }
   ],
   "sqltools.useNodeRuntime": true
