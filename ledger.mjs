@@ -1,3 +1,4 @@
+import { budgetRows } from "./budget-import.mjs";
 import { migration, purchase } from "./purchase.mjs";
 import {
   constructionMigration,
@@ -53,18 +54,108 @@ export function ledger(file) {
  CREATE TABLE IF NOT EXISTS proofs(p TEXT,batch TEXT,data BLOB,mime TEXT,PRIMARY KEY(p,batch),FOREIGN KEY(p,batch) REFERENCES batches(p,id));`);
   db.exec(migration);
   db.exec(constructionMigration);
+  db.exec(`CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,identifier TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL,needs_password INTEGER NOT NULL DEFAULT 0) STRICT;
+ CREATE TABLE IF NOT EXISTS members(p TEXT REFERENCES projects(id),user TEXT REFERENCES accounts(id),role TEXT NOT NULL,finance INTEGER NOT NULL,accepted INTEGER NOT NULL,PRIMARY KEY(p,user)) STRICT;`);
+  const columns = all("pragma table_info(accounts)").map((c) => c.name);
+  if (columns.includes("email") || !columns.includes("needs_password")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (columns.includes("email"))
+        db.exec("ALTER TABLE accounts RENAME COLUMN email TO identifier");
+      if (!columns.includes("needs_password"))
+        db.exec(
+          "ALTER TABLE accounts ADD COLUMN needs_password INTEGER NOT NULL DEFAULT 0",
+        );
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  function access(actor, p) {
+    const row = get("select * from projects where id=?", p);
+    check(row, "项目不可用", 404);
+    if (row.owner_id === actor) return { role: "owner", finance: true };
+    const member = get(
+      "select role,finance from members where p=? and user=? and accepted=1",
+      p,
+      actor,
+    );
+    check(member, "项目不可用", 404);
+    return {
+      role: member.role,
+      finance: member.role === "manager" && !!member.finance,
+    };
+  }
+  function membership(actor, p, b) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const action = b.action;
+      const row = get("select * from projects where id=?", p);
+      check(row, "项目不可用", 404);
+      let user = actor;
+      if (action === "accept" || action === "decline") {
+        check(
+          run(
+            action === "accept"
+              ? "update members set accepted=1 where p=? and user=? and accepted=0"
+              : "delete from members where p=? and user=? and accepted=0",
+            p,
+            actor,
+          ).changes,
+          "邀请已失效",
+        );
+      } else {
+        check(row.owner_id === actor, "仅项目所有者可管理成员", 403);
+        check(row.revision === b.revision, "项目已变化，请刷新后重试", 412);
+        user = get("select id from accounts where identifier=?", b.phone)?.id;
+        check(user && user !== actor, "请填写其他已注册用户的手机号");
+        if (action === "remove")
+          check(
+            run("delete from members where p=? and user=?", p, user).changes,
+            "成员不存在",
+          );
+        else {
+          check(
+            action === "invite" &&
+              ["viewer", "editor", "manager"].includes(b.role),
+          );
+          run(
+            "insert into members values(?,?,?,?,0) on conflict(p,user) do update set role=excluded.role,finance=excluded.finance",
+            p,
+            user,
+            b.role,
+            Number(b.role === "manager" && b.finance === true),
+          );
+        }
+      }
+      run("update projects set revision=revision+1 where id=?", p);
+      run(
+        "insert into audit values(?,?,?,?,?,?,?,?,?)",
+        p,
+        row.revision + 1,
+        actor,
+        new Date().toISOString(),
+        "membership",
+        user,
+        null,
+        JSON.stringify({ action, role: b.role, finance: b.finance }),
+        "",
+      );
+      db.exec("COMMIT");
+      return { ok: true };
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
   const construction = (p) => {
     const row = get("select data from construction_state where p=?", p);
     return row ? JSON.parse(row.data) : emptyConstruction();
   };
   function project(actor, p) {
-    const row = get(
-      "select * from projects where id=? and owner_id=?",
-      p,
-      actor,
-    );
-    check(row, "项目不可用", 404);
-    return row;
+    access(actor, p);
+    return get("select * from projects where id=?", p);
   }
   function obj(table, p, id) {
     check(typeof id === "string");
@@ -74,6 +165,16 @@ export function ledger(file) {
   }
   function snapshot(actor, p) {
     const { name, revision, budget } = project(actor, p);
+    const permission = access(actor, p);
+    if (!permission.finance)
+      return {
+        name,
+        projectId: p,
+        revision,
+        permission,
+        spaces: all("select id,name from spaces where p=?", p),
+        construction: construction(p),
+      };
     const rows = (t) =>
       all("select * from " + t + " where p=? order by rowid", p);
     const entries = all(
@@ -109,6 +210,7 @@ export function ledger(file) {
     return {
       name,
       projectId: p,
+      permission,
       revision,
       budget,
       netPaid: total("net"),
@@ -131,7 +233,7 @@ export function ledger(file) {
       plans: rows("plans"),
       construction: construction(p),
       allocations: rows("allocations"),
-      audit: rows("audit").reverse(),
+      audit: permission.role === "owner" ? rows("audit").reverse() : [],
     };
   }
   function write(actor, path, b, key, version, method = "POST") {
@@ -146,6 +248,25 @@ export function ledger(file) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const prev = p ? project(actor, p) : null;
+      if (p) {
+        const { role, finance } = access(actor, p);
+        check(
+          role === "owner" ||
+            (t === "construction" && ["editor", "manager"].includes(role)) ||
+            (role === "manager" &&
+              (t === "spaces" ||
+                (finance &&
+                  [
+                    "expenses",
+                    "categories",
+                    "plans",
+                    "batches",
+                    "purchases",
+                  ].includes(t)))),
+          "当前角色无操作权限",
+          403,
+        );
+      }
       const saved = get(
         "select * from receipts where actor=? and scope=? and request_key=?",
         actor,
@@ -182,6 +303,49 @@ export function ledger(file) {
           name(b.name),
           optional(b.budget),
         );
+        if (b.rows !== undefined) {
+          const categories = new Map(),
+            spaces = new Map();
+          for (const [
+            category,
+            space,
+            title,
+            plan,
+            estimate,
+            confirmed,
+          ] of budgetRows(b.rows)) {
+            if (!categories.has(category)) {
+              categories.set(category, uuid());
+              run(
+                "insert into categories values(?,?,?,null)",
+                rid,
+                categories.get(category),
+                name(category),
+              );
+            }
+            if (space && !spaces.has(space)) {
+              spaces.set(space, uuid());
+              run(
+                "insert into spaces values(?,?,?)",
+                rid,
+                spaces.get(space),
+                name(space),
+              );
+            }
+            run(
+              "insert into expenses(p,id,name,category,space,initial,plan,estimate,confirmed) values(?,?,?,?,?,?,?,?,?)",
+              rid,
+              uuid(),
+              name(title),
+              categories.get(category),
+              spaces.get(space) ?? null,
+              plan,
+              plan,
+              estimate,
+              confirmed,
+            );
+          }
+        }
       } else if (!t && method === "PUT") {
         before = prev;
         run(
@@ -453,14 +617,69 @@ export function ledger(file) {
   return {
     write,
     snapshot,
+    account: (phone) => get("select * from accounts where identifier=?", phone),
+    needsBinding: () =>
+      !!get("select 1 from projects where owner_id='owner'") &&
+      !get("select 1 from accounts where id='owner'"),
+    bindOwner(phone, salt, hash) {
+      check(
+        /^1[3-9]\d{9}$/.test(phone) &&
+          /^[a-f0-9]{64}$/.test(salt) &&
+          /^[a-f0-9]{128}$/.test(hash),
+        "旧账号资料无效",
+      );
+      run(
+        "insert into accounts(id,identifier,salt,hash,needs_password) values('owner',?,?,?,1)",
+        phone,
+        salt,
+        hash,
+      );
+    },
+    saveAccount: (id, phone, salt, hash) =>
+      run(
+        "insert into accounts(id,identifier,salt,hash) values(?,?,?,?) on conflict(id) do update set salt=excluded.salt,hash=excluded.hash,needs_password=0",
+        id,
+        phone,
+        salt,
+        hash,
+      ),
+    membership,
+    access,
+    invitations: (a) =>
+      all(
+        "select id,name,role,finance from members join projects on projects.id=members.p where user=? and accepted=0",
+        a,
+      ),
+    members(a, p) {
+      check(access(a, p).role === "owner", "仅所有者可查看成员", 403);
+      return all(
+        "select identifier as phone,role,finance,accepted from members join accounts on accounts.id=members.user where p=?",
+        p,
+      );
+    },
+    single: () =>
+      !get("select 1 from accounts where id<>'owner' limit 1") &&
+      !get("select 1 from projects where owner_id<>'owner'"),
+    archive: (destination) => run("VACUUM INTO ?", destination),
+    backup(actor, destination) {
+      check(
+        actor === "owner" &&
+          !get("select 1 from accounts where id<>'owner' limit 1") &&
+          !get("select 1 from projects where owner_id<>?", actor),
+        "仅支持单业主备份",
+        403,
+      );
+      run("VACUUM INTO ?", destination);
+    },
     close: () => db.close(),
     list: (a) =>
       all(
-        "select id,name,revision from projects where owner_id=? order by rowid desc",
+        "select id,name,revision from projects where owner_id=? or id in (select p from members where user=? and accepted=1) order by rowid desc",
+        a,
         a,
       ),
     proof(a, p, id) {
-      project(a, p);
+      check(access(a, p).finance, "无权查看财务凭证", 403);
       const f = get("select * from proofs where p=? and batch=?", p, id);
       check(f, "没有凭证", 404);
       return f;

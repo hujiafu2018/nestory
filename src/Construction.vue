@@ -19,6 +19,7 @@ import {
   type CheckItem,
 } from "../construction.mjs";
 const props = defineProps<{
+  readonly?: boolean;
   c: ConstructionState;
   spaces: { id: string; name: string }[];
   revision: number;
@@ -307,7 +308,7 @@ function list(t: string) {
           >{{ summary.completed }} / {{ summary.total }} 个阶段已完成</small
         >
       </div>
-      <button v-if="!selected" @click="open('新增阶段')">
+      <button v-if="!readonly && !selected" @click="open('新增阶段')">
         <Plus />新增阶段
       </button>
     </div>
@@ -315,15 +316,14 @@ function list(t: string) {
       <div>
         <strong>{{
           summary.progress === null ? "—" : summary.progress + "%"
-        }}</strong
-        ><small>总体进度</small>
+        }}</strong><small>总体进度</small>
       </div>
       <button @click="list('验收')">
-        <strong>{{ summary.inspections }}</strong
-        ><small>未完成验收</small></button
+        <strong>{{ summary.inspections }}</strong><small
+          >未完成验收</small
+        ></button
       ><button @click="list('整改')">
-        <strong>{{ summary.issues }}</strong
-        ><small>开放整改</small>
+        <strong>{{ summary.issues }}</strong><small>开放整改</small>
       </button>
     </div>
     <div v-if="summary.progress !== null" class="bar">
@@ -350,7 +350,7 @@ function list(t: string) {
       >
       <p v-if="stage.owner">负责人：{{ stage.owner }}</p>
       <p v-if="stage.note">{{ stage.note }}</p>
-      <div class="actions">
+      <div class="actions" v-if="!readonly">
         <button v-if="!closed(stage)" @click="open('编辑阶段')">编辑阶段</button
         ><button @click="open('更新状态')">
           {{ closed(stage) ? "重新打开" : "更新状态" }}</button
@@ -445,8 +445,7 @@ function list(t: string) {
       ><p v-if="!inspections.length">暂无验收记录。请从施工阶段新建验收。</p>
       <article v-for="i in inspections" :key="i.id" class="record">
         <div class="row">
-          <b>{{ i.name }}</b
-          ><span class="construction-chip">{{
+          <b>{{ i.name }}</b><span class="construction-chip">{{
             labels[inspectionStatus(c, i)]
           }}</span>
         </div>
@@ -463,7 +462,9 @@ function list(t: string) {
           <button v-if="i.photo" @click="viewPhoto(i.photo)">查看照片</button
           ><button
             v-if="
-              !i.submitted && !closed(c.stages.find((s) => s.id === i.stage)!)
+              !readonly &&
+              !i.submitted &&
+              !closed(c.stages.find((s) => s.id === i.stage)!)
             "
             @click="
               selected = i.stage;
@@ -479,8 +480,9 @@ function list(t: string) {
       ><p v-if="!issues.length">暂无整改任务。</p>
       <article v-for="i in issues" :key="i.id" class="record">
         <div class="row">
-          <b>{{ i.description }}</b
-          ><span class="construction-chip">{{ issueLabels[i.status] }}</span>
+          <b>{{ i.description }}</b><span class="construction-chip">{{
+            issueLabels[i.status]
+          }}</span>
         </div>
         <small
           >{{ stageName(i.stage) }} ·
@@ -500,7 +502,7 @@ function list(t: string) {
         </div>
         <div
           class="actions"
-          v-if="!closed(c.stages.find((s) => s.id === i.stage)!)"
+          v-if="!readonly && !closed(c.stages.find((s) => s.id === i.stage)!)"
         >
           <button
             v-if="i.status === 'open'"

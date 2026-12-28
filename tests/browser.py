@@ -2,7 +2,7 @@ from playwright.sync_api import sync_playwright
 import tempfile,subprocess,os,time,shutil
 with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
  def start():
-  proc=subprocess.Popen(['node','server.mjs'],env={**os.environ,'PORT':'4188','NESTORY_DIR':folder,'NESTORY_PASSWORD':'browser-qa-password'})
+  proc=subprocess.Popen(['node','server.mjs'],env={**os.environ,'PORT':'4188','NESTORY_DIR':folder,'NODE_ENV':'test','NESTORY_BACKUP_DIR':''})
   time.sleep(.45)
   return proc
  proc=start()
@@ -12,7 +12,16 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   page.set_default_timeout(3200)
   page.on('pageerror',lambda error:print(error))
   page.goto('http://127.0.0.1:4188')
-  page.locator('input').fill('browser-qa-password')
+  if not getattr(login,'registered',False):
+   page.get_by_text('注册账号',exact=True).click()
+   page.locator('input[type=tel]').fill('13900000001')
+   page.locator('[autocomplete=one-time-code]').fill('999999')
+   page.locator('#login-password').fill('browser-qa-password')
+   page.get_by_text('确认注册',exact=True).click()
+   page.get_by_text('设置成功',exact=False).wait_for()
+   login.registered=True
+  page.locator('input[type=tel]').fill('13900000001')
+  page.locator('#login-password').fill('browser-qa-password')
   page.get_by_text('登录',exact=True).click()
   return page
  p=login(390)
@@ -45,8 +54,10 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   p.get_by_text('¥1,500.00',exact=True).first.wait_for()
   assert '94,000.00' in p.inner_text('body') and '4,500.00' in p.inner_text('body')
   click('预算');click('资金流水')
-  r=p.request.get('http://127.0.0.1:4188'+p.locator('a').first.get_attribute('href'))
+  p.locator('.flow-row .expense').filter(has_text='付款').first.click()
+  r=p.request.get('http://127.0.0.1:4188'+p.get_by_role('link',name='查看凭证').get_attribute('href'))
   assert r.body()==open('public/home.png','rb').read()
+  p.get_by_label('关闭流水详情').click()
   print('OK restart, proof, totals, offline, layouts')
   click('采购');click('新增采购');fill(0,'窗帘');submit()
   click('窗帘')

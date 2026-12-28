@@ -1,3 +1,4 @@
+import { budgetRows } from "../budget-import.mjs";
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
 import { emptyConstruction, changeConstruction } from "../construction.mjs";
 export const DEMO_STORAGE_KEY = "nestory:pages-demo:v1";
@@ -482,7 +483,7 @@ export function createDemoApi(storage, personal = false) {
       storage.setItem(storageKey, JSON.stringify(state));
     } catch {
       throw new Error(
-        "浏览器演示存储空间不足或不可用，请减少凭证大小或恢复演示数据",
+        personal ? "浏览器存储空间不足，请备份清单并减少附件大小" : "浏览器演示存储空间不足或不可用，请减少凭证大小或恢复演示数据",
       );
     }
   };
@@ -501,7 +502,7 @@ export function createDemoApi(storage, personal = false) {
       );
       return state;
     } catch {
-      throw new Error("演示数据无法读取，请恢复演示数据");
+      throw new Error(personal ? "个人清单无法读取。请返回演示，在「我的」中恢复个人备份。" : "演示数据无法读取，请恢复演示数据");
     }
   };
   return {
@@ -570,6 +571,18 @@ export function createDemoApi(storage, personal = false) {
       if (!p) {
         require(path === "projects");
         savedProject = project(rid, name(b.name), optional(b.budget));
+        if (b.rows !== undefined) {
+          const group = (items,title) => {
+            if (!title) return null;
+            const existing = items.find(x=>x.name===title);
+            if(existing)return existing.id;
+            const id=uid();
+            items.push({id,name:name(title),parent:null});
+            return id;
+          };
+          for(const [category,space,title,...values] of budgetRows(b.rows))
+            savedProject.expenses.push(expense(uid(),name(title),group(savedProject.categories,category),group(savedProject.spaces,space),...values));
+        }
         state.projects.unshift(savedProject);
       } else if (!type && method === "PUT") {
         p.name = name(b.name);
@@ -675,5 +688,60 @@ export function createDemoApi(storage, personal = false) {
       require(!personal, "个人清单不能重置为示例");
       persist(seed());
     },
+  };
+}
+
+const checksum = async raw => Array.from(
+  new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw))),
+  n=>n.toString(16).padStart(2,"0")
+).join("");
+export async function makeBackup(storage) {
+  const raw=storage.getItem(PERSONAL_KEY);
+  require(raw,"没有个人数据");
+  return JSON.stringify({format:"nestory-personal-v1",created:new Date().toISOString(),data:JSON.parse(raw),digest:await checksum(JSON.stringify(JSON.parse(raw)))});
+}
+export async function previewBackup(storage, text) {
+  const previous=storage.getItem(PERSONAL_KEY);
+  const {format,created,data,digest}=JSON.parse(text);
+  require(format==="nestory-personal-v1" && data?.version===1 && Array.isArray(data.projects) && data.projects.length && data.receipts && typeof data.receipts==="object","请选择 Nestory 个人备份");
+  const raw=JSON.stringify(data);
+  require(await checksum(raw)===digest,"备份内容已改变，请选择原始备份文件");
+  const ids=new Set();
+  let expenses=0,entries=0;
+  for(const p of data.projects){
+    require(typeof p.id==="string" && /^[\w-]+$/.test(p.id) && !ids.has(p.id) && Number.isSafeInteger(p.revision));
+    ids.add(p.id);
+    name(p.name);
+    optional(p.budget);
+    for(const k of ["spaces","categories","expenses","entries","plans","purchases","offers","audit","allocations"])
+      require(Array.isArray(p[k]),"备份缺少数据");
+    for(const k of Object.keys(emptyConstruction()))require(Array.isArray(p.construction[k]));
+    for(const x of p.expenses){
+      find(p.categories,x.category);
+      if(x.space)find(p.spaces,x.space);
+      [x.plan,x.estimate,x.confirmed].forEach(optional);
+    }
+    for(const e of p.entries){
+      find(p.expenses,e.expense);
+      money(e.amount,1);
+      require(JSON.parse(e.detail_json) && (!e.proof || p.proofs[e.batch]));
+    }
+    for(const a of p.audit){
+      if(a.before_json)JSON.parse(a.before_json);
+      if(a.after_json)JSON.parse(a.after_json);
+    }
+    for(const file of [...Object.values(p.proofs),...Object.values(p.constructionPhotos||{})])
+      require(/^data:image\/(png|jpeg|webp);base64,[\w+/=]+$/.test(file),"附件格式错误");
+    overview(p);
+    expenses+=p.expenses.length;
+    entries+=p.entries.length;
+  }
+  return {
+    summary:new Date(created).toLocaleString()+" · "+data.projects.length+" 个项目 · "+expenses+" 项费用 · "+entries+" 笔流水",
+    overwrite:previous!==null,
+    restore(){
+      require(storage.getItem(PERSONAL_KEY)===previous,"清单已发生变化，请重新预览");
+      storage.setItem(PERSONAL_KEY,raw);
+    }
   };
 }

@@ -1,0 +1,118 @@
+/* Shared semantic colors. Light mode retains the original surfaces and accents. */
+.shell {
+  --palette-forest: #31634e;
+  --palette-coffee: #845837;
+  --palette-blue: #40668c;
+  --palette-charcoal: #353538;
+  --bg: #f6f7f3;
+  --paper: #fff;
+  --ink: #202e26;
+  --muted: #627269;
+  --border: #e4e9e2;
+  --control-border: var(--border);
+  --primary: var(--palette-forest);
+  --on-primary: #fff;
+  --accent: var(--primary);
+  --soft: color-mix(in srgb, var(--primary) 9%, var(--paper));
+  --success-bg: var(--soft);
+  --success: var(--accent);
+  --warning-bg: #fff1db;
+  --warning: #8d4b16;
+  --warning-badge: #915216;
+  --danger-bg: #ffe9e2;
+  --danger: #be5141;
+  --danger-badge: #a03e28;
+  --progress-pending: #cea474;
+  --card-shadow: #233d2205;
+  --float-shadow: #102b2324;
+  --backdrop: #102b235e;
+  background: var(--bg);
+  color: var(--ink);
+  color-scheme: light;
+  min-height: 100dvh;
+}
+.shell[data-theme="coffee"] {
+  --primary: var(--palette-coffee);
+}
+.shell[data-theme="blue"] {
+  --primary: var(--palette-blue);
+}
+.shell[data-theme="charcoal"] {
+  --primary: var(--palette-charcoal);
+}
+
+/* Forest green is the default. Other palettes change every main surface. */
+.shell.dark {
+  color-scheme: dark;
+  --palette-forest: #86bca0;
+  --palette-coffee: #d5ad86;
+  --palette-blue: #91b3d8;
+  --palette-charcoal: #b9bfc8;
+  --bg: #151b18;
+  --paper: #242e28;
+  --soft: #304035;
+  --border: #414f46;
+  --control-border: #6d8174;
+  --ink: #e9efeb;
+  --muted: #acbcb2;
+  --accent: #9dceb4;
+  --on-primary: #14251c;
+  --success-bg: #263a31;
+  --success: #a1d0b3;
+  --warning-bg: #392c20;
+  --warning: #f0c18b;
+  --warning-badge: var(--warning);
+  --danger-bg: #3d2929;
+  --danger: #ffb3a9;
+  --danger-badge: var(--danger);
+  --progress-pending: #d3a878;
+  --card-shadow: #00000018;
+  --float-shadow: #00000050;
+  --backdrop: #080a0bb3;
+}
+.shell.dark[data-theme="coffee"] {
+  --bg: #1c1916;
+  --paper: #2d2722;
+  --soft: #3d332a;
+  --border: #504238;
+  --control-border: #887465;
+  --ink: #f1eae1;
+  --muted: #c0b4a8;
+  --accent: #e0ba96;
+  --on-primary: #2a1c12;
+}
+.shell.dark[data-theme="blue"] {
+  --bg: #151a21;
+  --paper: #242d38;
+  --soft: #303e50;
+  --border: #414f60;
+  --control-border: #7488a1;
+  --ink: #e8eef6;
+  --muted: #b1bfd0;
+  --accent: #a8c8e6;
+  --on-primary: #162438;
+}
+.shell.dark[data-theme="charcoal"] {
+  --bg: #17181a;
+  --paper: #282a2e;
+  --soft: #35383d;
+  --border: #45484e;
+  --control-border: #7f8289;
+  --ink: #f0f1f2;
+  --muted: #b9bdc3;
+  --accent: #d2d6dc;
+  --on-primary: #202228;
+}
+
+/* Set the native scrollbar and select menus to the current scheme. */
+html:has(.shell.dark) {
+  color-scheme: dark;
+}
+.shell :is(button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.shell.dark :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
