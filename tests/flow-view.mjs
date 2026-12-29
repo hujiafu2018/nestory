@@ -8,6 +8,9 @@ const code = stripTypeScriptTypes(
 const {
   entryDate,
   signedAmount,
+  flowAmount,
+  flowTypes,
+  entrySource,
   kind,
   state,
   entryDetails,
@@ -45,18 +48,34 @@ const payment = {
   cutoff: null,
   detail_json: "broken",
 };
-test("流水类型、状态、期初截止日及退款方向", () => {
+test("补录按付款筛选，保留记录来源、状态、统计截止日及退款方向", () => {
   assert.deepEqual(
     [kind(opening), kind(refund), kind(payment)],
-    ["期初", "退款", "付款"],
+    ["付款", "退款", "付款"],
   );
   assert.deepEqual(
     [state(opening), state(refund), state(payment)],
     ["已入账", "待确认", "已作废"],
   );
   assert.equal(entryDate(opening), "2026-12-01");
-  assert.equal(signedAmount(refund), -200);
+  assert.deepEqual(flowTypes, ["付款", "退款"]);
+  assert.deepEqual([opening, refund, payment].map(entrySource), [
+    "历史补录", "手动登记", "手动登记",
+  ]);
+  assert.equal(opening.kind, "opening");
+  assert.equal(opening.day, null);
+  assert.equal(signedAmount(refund), 200);
+  assert.equal(signedAmount(opening), -800);
+  assert.equal(opening.amount, 800);
   assert.equal(refund.amount, 200);
+});
+test("现金流方向、币值格式与隐藏金额", () => {
+  const fmt = (n) => "¥" + (n / 100).toFixed(2);
+  assert.equal(flowAmount(opening, fmt, false), "−¥8.00");
+  assert.equal(flowAmount(payment, fmt, false), "−¥5.00");
+  assert.equal(flowAmount(refund, fmt, false), "+¥2.00");
+  assert.equal(flowAmount(refund, () => "••••", true), "••••");
+  assert.equal(flowAmount(opening, () => "••••", true), "••••");
 });
 test("流水排序与展示金额保持一致，原顺序保持不变", () => {
   const entries = [payment, opening, refund];
@@ -71,14 +90,14 @@ test("流水排序与展示金额保持一致，原顺序保持不变", () => {
     refund,
   ]);
   assert.deepEqual(orderEntries(entries, flowSorts[2]), [
-    opening,
-    payment,
     refund,
+    payment,
+    opening,
   ]);
   assert.deepEqual(orderEntries(entries, flowSorts[3]), [
-    refund,
-    payment,
     opening,
+    payment,
+    refund,
   ]);
   assert.deepEqual(entries, [payment, opening, refund]);
 });

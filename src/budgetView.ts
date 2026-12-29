@@ -15,6 +15,23 @@ export function categoryPaths(categories: (Item & { parent: string })[]) {
     }),
   );
 }
+export function categoryIds(
+  categories: (Item & { parent: string })[],
+  category: string,
+) {
+  const ids = new Set([category]);
+  if (category) {
+    const children = new Map<string, string[]>();
+    for (const c of categories) {
+      const list = children.get(c.parent) || [];
+      list.push(c.id);
+      children.set(c.parent, list);
+    }
+    for (const id of ids)
+      for (const child of children.get(id) || []) ids.add(child);
+  }
+  return ids;
+}
 export type Expense = Item & {
   category: string;
   space: string;

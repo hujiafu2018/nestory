@@ -53,6 +53,8 @@ export function ledger(file) {
   db.exec(`CREATE TABLE IF NOT EXISTS plans(p TEXT,id TEXT,expense TEXT,amount INTEGER,day TEXT,done INTEGER DEFAULT 0,PRIMARY KEY(p,id),FOREIGN KEY(p,expense) REFERENCES expenses(p,id));
  CREATE TABLE IF NOT EXISTS proofs(p TEXT,batch TEXT,data BLOB,mime TEXT,PRIMARY KEY(p,batch),FOREIGN KEY(p,batch) REFERENCES batches(p,id));`);
   db.exec(migration);
+  if (!all("pragma table_info(purchases)").some(c => c.name === "progress"))
+    db.exec("ALTER TABLE purchases ADD COLUMN progress TEXT");
   db.exec(constructionMigration);
   db.exec(`CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,identifier TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL,needs_password INTEGER NOT NULL DEFAULT 0) STRICT;
  CREATE TABLE IF NOT EXISTS members(p TEXT REFERENCES projects(id),user TEXT REFERENCES accounts(id),role TEXT NOT NULL,finance INTEGER NOT NULL,accepted INTEGER NOT NULL,PRIMARY KEY(p,user)) STRICT;`);

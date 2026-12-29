@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uuid } from "./uuid.mjs";
 import { ref, shallowRef } from "vue";
 import {
   DatabaseBackup,
@@ -11,6 +12,7 @@ import { demoMode } from "./deployment";
 import { makeBackup, previewBackup } from "./demo.mjs";
 import { download, sheet, readSheet, readBudget } from "./transfer";
 const props = defineProps<{
+  backupMode: boolean;
   single: boolean;
   exportBudget: () => Promise<any>;
   personal: boolean;
@@ -40,6 +42,7 @@ const emit = defineEmits(["expired", "remove", "reset"]);
 const busy = ref(false),
   message = ref(""),
   failed = ref(false);
+defineExpose({ busy });
 const input = ref<HTMLInputElement>(),
   backupInput = ref<HTMLInputElement>();
 const restore = shallowRef<Awaited<ReturnType<typeof previewBackup>>>();
@@ -47,7 +50,7 @@ const pending = shallowRef<ReturnType<typeof readSheet>>();
 const title = ref("");
 let key = "";
 function rekey() {
-  key = crypto.randomUUID();
+  key = uuid();
 }
 const stamp =
   "nestory:last-download:" +
@@ -127,7 +130,7 @@ function choose(el: HTMLInputElement, isBackup: boolean) {
     else {
       pending.value = await readBudget(file);
       title.value = file.name.replace(/\.(xlsx|xml)$/i, "").slice(0, 100);
-      key = crypto.randomUUID();
+      key = uuid();
     }
   });
 }
@@ -169,9 +172,8 @@ function exportSheet() {
 }
 </script>
 <template>
-  <section class="card data-panel">
-    <h2>数据管理</h2>
-    <p>
+  <section class="data-panel">
+    <p v-if="backupMode">
       {{
         personal
           ? "个人清单仅保存在此浏览器，清除网站数据前请备份。"
@@ -182,62 +184,66 @@ function exportSheet() {
               : "数据保存在本地服务，备份包含全部项目和附件，含账号校验信息，请妥善保管。"
       }}
     </p>
-    <small v-if="personal || (!demoMode && single)"
+    <small v-if="backupMode && (personal || (!demoMode && single))"
       >上次发起备份下载 · {{ last || "暂无记录" }}</small
     >
     <p v-if="hidden" class="warn">请先显示金额，再导入、导出或恢复数据。</p>
     <fieldset :disabled="busy || hidden">
-      <button
-        v-if="personal || (!demoMode && single)"
-        class="line"
-        @click="backup"
-      >
-        <DatabaseBackup />备份全部项目<span>{{
-          personal ? "JSON" : "SQLite"
-        }}</span>
-      </button>
-      <button v-if="demoMode" class="line" @click="backupInput?.click()">
-        <Upload />恢复个人备份<ChevronRight />
-      </button>
-      <details v-else-if="single">
-        <summary>如何恢复本地备份</summary>
-        <p>
-          仅使用自己导出的 .db
-          文件。在项目目录执行下方命令，目标目录必须尚不存在。按 README
-          切换服务目录并使用备份时的密码登录，原库保留。
-        </p>
-        <code>node restore.mjs 备份.db restored</code>
-      </details>
-      <input
-        type="file"
-        hidden
-        ref="backupInput"
-        accept=".json"
-        @change="choose(backupInput!, true)"
-      />
-      <button class="line" @click="exportSheet">
-        <Download />{{
-          project.expenses.length ? "导出当前预算表" : "下载空白预算模板"
-        }}<span>Excel XLSX</span>
-      </button>
-      <button class="line" @click="input?.click()">
-        <FileSpreadsheet />从预算表新建项目<ChevronRight />
-      </button>
-      <input
-        type="file"
-        hidden
-        ref="input"
-        accept=".xlsx,.xml"
-        @change="choose(input!, false)"
-      />
-      <small
-        >请用 Excel XLSX
-        格式保存。仅交换费用和金额，按末级分类名合并，不含流水。{{
-          demoMode && !personal
-            ? "新项目保存在演示区，恢复示例时会被清除。"
-            : ""
-        }}</small
-      >
+      <template v-if="backupMode">
+        <button
+          v-if="personal || (!demoMode && single)"
+          class="line"
+          @click="backup"
+        >
+          <DatabaseBackup />备份全部项目<span>{{
+            personal ? "JSON" : "SQLite"
+          }}</span>
+        </button>
+        <button v-if="demoMode" class="line" @click="backupInput?.click()">
+          <Upload />恢复个人备份<ChevronRight />
+        </button>
+        <details v-else-if="single">
+          <summary>如何恢复本地备份</summary>
+          <p>
+            仅使用自己导出的 .db
+            文件。在项目目录执行下方命令，目标目录必须尚不存在。按 README
+            切换服务目录并使用备份时的密码登录，原库保留。
+          </p>
+          <code>node restore.mjs 备份.db restored</code>
+        </details>
+        <input
+          type="file"
+          hidden
+          ref="backupInput"
+          accept=".json"
+          @change="choose(backupInput!, true)"
+        />
+      </template>
+      <template v-else>
+        <button class="line" @click="exportSheet">
+          <Download />{{
+            project.expenses.length ? "导出当前预算表" : "下载空白预算模板"
+          }}<span>Excel XLSX</span>
+        </button>
+        <button class="line" @click="input?.click()">
+          <FileSpreadsheet />从预算表新建项目<ChevronRight />
+        </button>
+        <input
+          type="file"
+          hidden
+          ref="input"
+          accept=".xlsx,.xml"
+          @change="choose(input!, false)"
+        />
+        <small
+          >请用 Excel XLSX
+          格式保存。仅交换费用和金额，按末级分类名合并，不含流水。{{
+            demoMode && !personal
+              ? "新项目保存在演示区，恢复示例时会被清除。"
+              : ""
+          }}</small
+        >
+      </template>
       <div v-if="pending || restore" class="review">
         <template v-if="pending"
           ><label
@@ -263,7 +269,7 @@ function exportSheet() {
     <p v-if="message || busy" role="status" :class="{ warn: failed }">
       {{ busy ? "正在处理…" : message }}
     </p>
-    <details v-if="demoMode">
+    <details v-if="backupMode && demoMode">
       <summary>清理本地数据</summary>
       <button
         class="danger"

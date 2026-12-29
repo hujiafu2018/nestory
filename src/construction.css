@@ -1,0 +1,568 @@
+.construction {
+  overflow-wrap: anywhere;
+}
+.construction button {
+  min-width: 0;
+}
+.square {
+  width: 44px;
+  flex: none;
+}
+.overview,
+.detail-head {
+  background: var(--soft);
+  border-radius: 16px;
+  padding: 20px;
+  margin: 8px 0 12px;
+}
+.overview {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 32px;
+  align-items: center;
+}
+.progress-overview,
+.detail-head {
+  color: var(--muted);
+  font-size: 14px;
+}
+.progress-overview strong,
+.tasks strong {
+  font-weight: 650;
+  font-size: 26px;
+  line-height: 1.25;
+  color: var(--accent);
+}
+.progress-overview b,
+.detail-head b,
+.detail-head h2 {
+  color: var(--ink);
+}
+.meter {
+  height: 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  margin: 12px 0 0;
+  overflow: hidden;
+}
+.meter i {
+  display: block;
+  background: var(--primary);
+  height: 100%;
+  border-radius: inherit;
+}
+.current,
+.tasks,
+.work-tabs,
+.work-filters,
+.filter-summary,
+.activity,
+.shortcuts,
+.detail-actions {
+  display: flex;
+  align-items: center;
+}
+.current {
+  gap: 0 12px;
+  flex-wrap: wrap;
+  margin: 5px 0 -6px;
+}
+.current button {
+  min-height: 36px;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.current svg,
+.construction-stage svg,
+.group-toggle svg,
+.entry summary svg {
+  width: 16px;
+  height: 16px;
+}
+.tasks button {
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  border-left: 1px solid color-mix(in srgb, var(--muted) 20%, transparent);
+}
+.attention strong {
+  color: var(--warning);
+}
+.urgent strong {
+  color: var(--danger-badge);
+}
+.work-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  box-shadow: 0 1px var(--border);
+}
+.work-tabs {
+  gap: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.work-tabs button {
+  color: var(--muted);
+  gap: 4px;
+  position: relative;
+  min-height: 48px;
+}
+.work-tabs [aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+.work-tabs [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  inset-inline: 4px;
+  background: currentColor;
+  height: 3px;
+  border-radius: 4px;
+}
+.work-tabs span {
+  font-size: 11px;
+  min-width: 18px;
+  padding: 1px 5px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-radius: 20px;
+}
+.work-filters {
+  padding: 8px 0;
+  gap: 5px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.work-filters button {
+  flex: none;
+  padding: 0 13px;
+  min-height: 36px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.work-filters button:not(.on) {
+  color: var(--muted);
+}
+.work-filters .filter-toggle {
+  margin-left: auto;
+  gap: 5px;
+}
+.filter-toggle svg {
+  width: 16px;
+}
+.filter-summary {
+  color: var(--muted);
+  font-size: 13px;
+  gap: 10px;
+  justify-content: space-between;
+}
+.filter-summary button {
+  flex: none;
+  min-height: 34px;
+}
+.timeline {
+  padding: 6px 0;
+}
+.step {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  position: relative;
+  gap: 10px;
+}
+.step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 33px;
+  bottom: -33px;
+  width: 2px;
+  left: 15px;
+  background: var(--border);
+}
+.step.completed::before {
+  background: color-mix(in srgb, var(--success) 45%, var(--paper));
+}
+.node {
+  width: 16px;
+  height: 16px;
+  place-self: start center;
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-top: 25px;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 2px solid color-mix(in srgb, var(--muted) 50%, var(--paper));
+  box-shadow: 0 0 0 4px var(--paper);
+  color: var(--muted);
+}
+.node svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.6;
+}
+.completed .node,
+.paused .node,
+.inspection .node,
+.late .node,
+.active .node {
+  width: 22px;
+  height: 22px;
+  margin-top: 22px;
+  border: 0;
+  background: var(--success);
+  color: var(--success-bg);
+}
+.active .node {
+  background: var(--info);
+}
+.active .node::after {
+  content: "";
+  border: 3px solid var(--info-bg);
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+}
+.paused .node,
+.inspection .node {
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+.late .node {
+  color: var(--danger-badge);
+  background: var(--danger-bg);
+}
+.late .node::after {
+  display: none;
+}
+.construction-stage,
+.group-toggle {
+  width: 100%;
+  text-align: left;
+  min-height: 66px;
+  gap: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.stage-title,
+.group-toggle > span {
+  flex: 1;
+  min-width: 0;
+}
+.stage-title b,
+.group-toggle b,
+.entry summary b {
+  font-size: 15px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.stage-title small,
+.group-toggle small,
+.entry small {
+  font-weight: 400;
+  margin-top: 3px;
+  font-size: 13px;
+}
+.group-toggle small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tag {
+  background: var(--bg);
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 12px;
+  flex: none;
+}
+.tag.completed,
+.tag.passed,
+.tag.closed {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.tag.active {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.tag.paused,
+.tag.inspection,
+.tag.review,
+.tag.partial {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.tag.open,
+.tag.failed {
+  background: var(--danger-bg);
+  color: var(--danger-badge);
+}
+.percent {
+  min-width: 45px;
+  text-align: right;
+  color: var(--ink);
+}
+.step + .step:not(.active) .stage-body {
+  border-top: 1px solid var(--border);
+}
+.step.active + .step .stage-body {
+  border: 0;
+}
+.active .stage-body {
+  margin: 4px 0;
+  background: var(--soft);
+  border-radius: 15px;
+  padding: 0 16px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.active .construction-stage,
+.active .meter {
+  grid-column: 1/-1;
+}
+.active .construction-stage {
+  min-height: 58px;
+}
+.active .meter {
+  margin: 0 0 8px;
+}
+.activity {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.activity button {
+  font-size: 13px;
+  font-weight: 500;
+}
+.shortcuts,
+.detail-actions {
+  gap: 8px;
+}
+.shortcuts button,
+.detail-actions button,
+.solid {
+  padding: 0 15px;
+  border-radius: 11px;
+  background: var(--paper);
+  min-height: 42px;
+}
+.shortcuts .square {
+  padding: 0;
+}
+button.solid {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.detail-head h2 {
+  margin-bottom: 6px;
+}
+.detail-head .meter {
+  margin: 8px 0;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 24px;
+}
+.detail-actions {
+  justify-content: flex-end;
+}
+.detail-actions button:not(.solid) {
+  background: var(--soft);
+}
+.entry {
+  padding: 16px 0;
+}
+.entry + .entry {
+  border-top: 1px solid var(--border);
+}
+.entry details {
+  margin: 0;
+  border: none;
+  padding: 0;
+}
+.entry summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 3px 10px;
+  list-style: none;
+  padding-bottom: 8px;
+}
+.entry summary::-webkit-details-marker {
+  display: none;
+}
+.entry details[open] summary svg,
+.rotated {
+  transform: rotate(180deg);
+}
+.break {
+  grid-column: 1/-1;
+}
+.entry .actions {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.entry .actions button {
+  min-height: 38px;
+}
+.entry .construction-content {
+  color: var(--ink);
+  font-size: 15px;
+}
+.thumb {
+  width: 108px;
+  height: 82px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+.new-check {
+  margin-left: auto;
+}
+.empty {
+  text-align: center;
+  padding: 25px 0;
+}
+dialog.sheet {
+  color: var(--ink);
+  width: min(420px, calc(100% - 24px));
+}
+dialog::backdrop {
+  background: var(--backdrop);
+}
+.more-sheet > button {
+  width: 100%;
+  justify-content: flex-start;
+  border-top: 1px solid var(--border);
+}
+.warn button {
+  color: inherit;
+}
+@media (max-width: 800px) {
+  .overview,
+  .detail-head {
+    padding: 14px;
+    margin-top: 4px;
+  }
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+    margin-bottom: 2px;
+    padding: 10px 12px;
+  }
+  .progress-overview .meter {
+    margin-top: 7px;
+  }
+  .current {
+    margin: 0 0 -5px;
+  }
+  .work-filters {
+    padding-block: 4px;
+  }
+  .activity button {
+    min-height: 36px;
+  }
+  .progress-overview,
+  .detail-head,
+  .tasks button,
+  .current button {
+    font-size: 12px;
+  }
+  .progress-overview strong,
+  .tasks strong {
+    font-size: 21px;
+  }
+  .tasks button:first-child {
+    border: none;
+  }
+  .tasks {
+    border-top: 1px solid color-mix(in srgb, var(--muted) 20%, transparent);
+    padding-top: 6px;
+  }
+  .work-tabs {
+    justify-content: space-between;
+    gap: 5px;
+  }
+  .work-tabs button {
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .timeline {
+    padding-top: 0;
+  }
+  .active .construction-stage {
+    min-height: 54px;
+    padding-block: 6px;
+  }
+  .step {
+    gap: 6px;
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+  .step:not(:last-child)::before {
+    left: 11px;
+  }
+  .construction-stage,
+  .group-toggle {
+    gap: 6px;
+  }
+  .stage-title b,
+  .group-toggle b {
+    font-size: 14px;
+  }
+  .stage-title small,
+  .group-toggle small {
+    font-size: 12px;
+  }
+  .tag {
+    padding: 3px 6px;
+  }
+  .percent {
+    min-width: 32px;
+    font-size: 12px;
+  }
+  .active .stage-body {
+    display: block;
+    padding: 0 10px 10px;
+  }
+  .active .meter {
+    margin-bottom: 2px;
+  }
+  .shortcuts button,
+  .activity button {
+    font-size: 12px;
+  }
+  .shortcuts button:not(.square),
+  .detail-actions button {
+    flex: 1;
+    padding: 0 5px;
+  }
+  .detail-actions {
+    position: fixed;
+    inset-inline: 0;
+    bottom: calc(66px + env(safe-area-inset-bottom));
+    z-index: 2;
+    box-shadow: 0 -1px var(--border);
+    background: var(--paper);
+    padding: 9px 16px;
+  }
+  .card.construction:has(.detail-actions) {
+    margin-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+  dialog.sheet {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: none;
+  }
+  .work-filters button {
+    padding-inline: 8px;
+  }
+}

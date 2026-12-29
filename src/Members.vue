@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { UsersRound } from "lucide-vue-next";
+import ProfileDrawer from "./ProfileDrawer.vue";
+import ProfileRow from "./ProfileRow.vue";
+import { UsersRound, Plus, Ellipsis } from "lucide-vue-next";
 const props = defineProps<{
   id: string;
   revision: number;
@@ -28,6 +30,13 @@ const list = ref<Member[]>([]),
   finance = ref(false);
 const path = "projects/" + props.id + "/members";
 const editing = ref(false);
+const opened = ref(false);
+const inviting = ref(false);
+const selected = ref("");
+function close() {
+  if (!inviting.value && !editing.value) opened.value = false;
+  clear();
+}
 function isMember(value: unknown): value is Member {
   if (!value || typeof value !== "object") return false;
   const m = value as Partial<Member>;
@@ -64,6 +73,9 @@ async function loadMembers() {
 }
 watch(() => props.revision, loadMembers, { immediate: true });
 function clear() {
+  inviting.value = false;
+  selected.value = "";
+  error.value = "";
   editing.value = false;
   phone.value = "";
   role.value = "viewer";
@@ -110,30 +122,85 @@ async function submit(remove?: string) {
 }
 </script>
 <template>
-  <section class="card">
-    <h2><UsersRound />成员与权限</h2>
+  <ProfileRow
+    :icon="UsersRound"
+    label="成员与权限"
+    @click="opened = true"
+    :hint="
+      loading
+        ? '加载中'
+        : loadError
+          ? '加载失败'
+          : 1 + list.filter((m) => m.accepted).length + ' 位成员'
+    "
+  />
+  <ProfileDrawer
+    v-if="opened"
+    :title="editing ? '调整权限' : inviting ? '邀请成员' : '成员与权限'"
+    :locked="busy"
+    @back="close"
+  >
     <p v-if="loading" role="status">正在加载成员…</p>
     <div v-else-if="loadError" class="warn" role="alert">
       {{ loadError }}<button @click="loadMembers">重试加载成员</button>
     </div>
     <template v-else>
-      <p v-if="!list.length">暂无其他成员</p>
-      <p>
-        通过已注册手机号发送站内邀请。对方接受后可查看全部施工记录、空间和照片。
-      </p>
-      <div v-for="m in list" :key="m.phone" class="record">
-        <b>{{ m.phone }}</b><small
-          >{{ names[m.role] }} · {{ m.accepted ? "已加入" : "待接受"
-          }}{{ m.finance ? " · 含财务权限" : "" }}</small
-        >
-        <div class="row">
-          <button :disabled="busy" @click="edit(m)">调整权限</button
-          ><button class="danger" :disabled="busy" @click="submit(m.phone)">
-            {{ m.accepted ? "移除成员" : "撤销邀请" }}
-          </button>
+      <template v-if="!inviting && !editing">
+        <div class="row"><b>我</b><small>项目所有者</small></div>
+        <p v-if="!list.length">暂无其他成员</p>
+        <div v-for="m in list" :key="m.phone" class="record">
+          <div class="row">
+            <div>
+              <b>{{ m.phone }}</b>
+              <small
+                >{{ names[m.role] }} · {{ m.accepted ? "已加入" : "待接受"
+                }}{{ m.finance ? " · 含财务权限" : "" }}</small
+              >
+            </div>
+            <button
+              class="more"
+              :aria-label="'管理 ' + m.phone"
+              :aria-expanded="selected === m.phone"
+              :disabled="busy"
+              @click="selected = selected === m.phone ? '' : m.phone"
+            >
+              <Ellipsis />
+            </button>
+          </div>
+          <template v-if="selected === m.phone">
+            <p>
+              {{
+                m.role === "viewer"
+                  ? "只读施工记录、空间和照片"
+                  : m.role === "editor"
+                    ? "可维护施工进度、日志、验收和整改"
+                    : "可维护施工、添加空间"
+              }}{{ m.finance ? "，可读写预算、采购和流水，查看凭证" : "" }}
+            </p>
+            <div class="row">
+              <button :disabled="busy" @click="edit(m)">调整权限</button>
+              <button class="danger" :disabled="busy" @click="submit(m.phone)">
+                {{ m.accepted ? "移除成员" : "撤销邀请" }}
+              </button>
+            </div>
+          </template>
         </div>
-      </div>
-      <form @submit.prevent="submit()">
+        <p v-if="error" role="alert" class="warn">{{ error }}</p>
+        <button
+          class="primary"
+          :disabled="busy"
+          @click="
+            clear();
+            inviting = true;
+          "
+        >
+          <Plus />邀请成员
+        </button>
+      </template>
+      <form v-else @submit.prevent="submit()">
+        <p v-if="!editing">
+          通过已注册手机号发送站内邀请。对方接受后可查看全部施工记录、空间和照片。
+        </p>
         <label
           >成员手机号<input
             type="tel"
@@ -164,16 +231,17 @@ async function submit(remove?: string) {
         >
         <p v-if="error" role="alert" class="warn">{{ error }}</p>
         <button class="primary" :disabled="busy">
-          {{ editing ? "保存权限" : "邀请成员" }}
+          {{ editing ? "保存权限" : "发送邀请" }}
         </button>
-        <button v-if="editing" type="button" :disabled="busy" @click="clear">
-          取消
-        </button>
+        <button type="button" :disabled="busy" @click="clear">取消</button>
       </form>
     </template>
-  </section>
+  </ProfileDrawer>
 </template>
 <style scoped>
+.more {
+  width: 44px;
+}
 label {
   display: block;
   margin: 10px 0;

@@ -276,3 +276,83 @@ test("B01 upgrade legacy copy and isolate projects", (t) => {
   );
   assert.equal(db.snapshot("u", "b").purchases.length, 0);
 });
+
+test("FR-PUR-05 delivery, installation, undo and unchanged ledger", (t) => {
+  const { w, read, expense } = setup(t);
+  const id = w("purchases", { name: "窗帘", reference: expense() }).id;
+  const path = "purchases/" + id + "/";
+  const offer = w(path + "offers", {
+    name: "A",
+    day: "2026-10-01",
+    mode: "direct",
+    total: 500,
+  }).id;
+  const move = (to, ...args) => w(path + "progress", { offer, to }, ...args);
+  assert.throws(() => move("ordered"));
+  w(path + "select", { offer, reason: "选定" });
+  const before = read();
+  assert.throws(() => move("received"));
+  const key = uid();
+  move("ordered", key, before.revision);
+  move("ordered", key, before.revision);
+  assert.equal(read().revision, before.revision + 1);
+  assert.throws(() => w(path + "select", { offer, reason: "改选" }));
+  assert.throws(() => move("received", uid(), before.revision));
+  assert.throws(() => w(path + "progress", { offer: "wrong", to: "received" }));
+  for (const to of [
+    "received",
+    "finished",
+    "received",
+    "pending",
+    "installed",
+    "pending",
+    "received",
+    "ordered",
+    "selected",
+  ]) {
+    move(to);
+    assert.equal(read().purchases[0].progress, to === "selected" ? null : to);
+  }
+  assert.deepEqual(read().expenses, before.expenses);
+  assert.deepEqual(read().entries, before.entries);
+  assert.deepEqual(read().construction, before.construction);
+});
+
+test("FR-PUR-05 old purchase database upgrades twice without changing selection", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "nestory-progress-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "test.db");
+  const db = ledger(file);
+  const p = db.write("u", "projects", { name: "test", budget: 1000 }, uid()).id;
+  const w = (path, b) =>
+    db.write(
+      "u",
+      "projects/" + p + "/" + path,
+      b,
+      uid(),
+      db.snapshot("u", p).revision,
+    );
+  const id = w("purchases", { name: "采购" }).id;
+  const offer = w("purchases/" + id + "/offers", {
+    name: "A",
+    day: "2026-10-01",
+    mode: "direct",
+    total: 0,
+  }).id;
+  w("purchases/" + id + "/select", { offer, reason: "测试" });
+  db.close();
+  const old = new DatabaseSync(file);
+  old.exec("ALTER TABLE purchases DROP COLUMN progress");
+  old.close();
+  for (let i = 0; i < 2; i++) {
+    const reopened = ledger(file);
+    const row = reopened.snapshot("u", p).purchases[0];
+    reopened.close();
+    assert.equal(row.selected, offer);
+    assert.equal(row.progress, null);
+  }
+});

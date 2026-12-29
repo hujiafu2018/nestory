@@ -31,6 +31,10 @@ async function main() {
   assert.ok(existsSync(edge), "Chromium executable missing");
 
   const pages = process.env.NESTORY_TEST_PAGES;
+  const lan = !pages && process.env.NESTORY_TEST_LAN === "1";
+  const host = lan
+    ? (await import("../lan.mjs")).lanConfig(port, {}).address
+    : "127.0.0.1";
   if (!pages) {
     const { ledger } = await import("../ledger.mjs");
     const { mkdirSync } = require("node:fs");
@@ -59,22 +63,24 @@ async function main() {
         "--outDir",
         pages,
       ])
-    : child(process.execPath, ["server.mjs"], {
+    : child(process.execPath, ["server.mjs", ...(lan ? ["--lan"] : [])], {
         ...process.env,
         PORT: String(port),
         NESTORY_DIR: join(root, "data"),
         NESTORY_BACKUP_DIR: "",
         NODE_ENV: "test",
         NESTORY_SMS_URL: "",
-        NESTORY_ORIGIN: "http://127.0.0.1:" + port,
+        NESTORY_ORIGIN: lan ? "" : "http://127.0.0.1:" + port,
+        NESTORY_LAN_HOST: lan ? host : "",
       });
-  await until(async () => (await fetch(`http://127.0.0.1:${port}`)).ok);
-  const testUrl = "http://127.0.0.1:" + port + (pages ? "/nestory/" : "/");
+  await until(async () => (await fetch(`http://${host}:${port}`)).ok);
+  const testUrl = `http://${host}:${port}` + (pages ? "/nestory/" : "/");
   browser = child(edge, [
     "--headless=new",
     "--disable-gpu",
     "--no-first-run",
     "--no-default-browser-check",
+    ...(lan ? ["--no-proxy-server"] : []),
     `--user-data-dir=${join(root, "profile")}`,
     `--remote-debugging-port=${dbg}`,
     testUrl,
@@ -133,18 +139,42 @@ async function main() {
       `Array.from(document.querySelectorAll('button')).find(x=>x.offsetWidth&&x.textContent.trim()===${JSON.stringify(t)}).click()`,
     );
   };
+  const openProfile = async (label) => {
+    const selector = JSON.stringify('.profile-row[aria-label="' + label + '"]');
+    await until(() => ev("!!document.querySelector(" + selector + ")"));
+    await ev("document.querySelector(" + selector + ").click()");
+    await until(() => ev('document.querySelector(".profile-drawer[open]")?.ariaLabel === ' + JSON.stringify(label)));
+  };
+  const backProfile = async () => {
+    await ev('document.querySelector(".profile-drawer [aria-label=返回]").click()');
+    await until(() => ev('!document.querySelector(".profile-drawer[open]")'));
+  };
   const fill = async (label, value) => {
     const sel = JSON.stringify(label);
     await ev(
-      `(()=>{const l=[...document.querySelectorAll('.sheet label')].find(x=>x.firstChild.textContent.trim()===${sel});const e=l.querySelector('input,select,textarea');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`,
+      `(()=>{const l=[...document.querySelectorAll('.sheet:not(dialog) label')].find(x=>x.firstChild.textContent.trim()===${sel});const e=l.querySelector('input,select,textarea');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`,
     );
   };
   const saved = () => until(() => ev('!document.querySelector(".mask")'));
   await call("Page.enable");
   await call("Runtime.enable");
 
-  if (!pages)
-    await until(() => ev('!!document.querySelector("input[type=password]")'));
+  if (!pages) {
+    if (lan) await call("Page.navigate", { url: testUrl });
+    try {
+      await until(() => ev('!!document.querySelector("input[type=password]")'));
+    } catch (error) {
+      if (lan)
+        console.error(
+          "LAN browser startup diagnostic:",
+          await ev(
+            "({url: location.href, text: document.body?.innerText?.slice(0, 300), secure: isSecureContext})",
+          ),
+          errors,
+        );
+      throw error;
+    }
+  }
   async function checkWidths(label) {
     for (const width of [375, 390, 430, 1350]) {
       await call("Emulation.setDeviceMetricsOverride", {
@@ -158,9 +188,347 @@ async function main() {
         await ev("document.documentElement.scrollWidth<=innerWidth"),
         label + " " + width,
       );
+      if (await ev('!!document.querySelector(".profile-drawer[open]")')) {
+        assert.ok(await ev('(()=>{const d=document.querySelector(".profile-drawer"),b=d.querySelector(".drawer-body");return b.scrollWidth<=b.clientWidth && (innerWidth<=800?d.clientWidth===innerWidth:d.clientWidth<innerWidth && d.getBoundingClientRect().right===innerWidth)})()'),label + " panel " + width);
+      }
+      if (label === "overview budget summary") {
+        if(process.env.NESTORY_HOME_IMAGES){
+          const shot = await call("Page.captureScreenshot",{format:"png"});
+          require("node:fs").writeFileSync(join(process.env.NESTORY_HOME_IMAGES,"home-"+width+".png"),Buffer.from(shot.data,"base64"));
+        }
+        assert.equal(await ev("Array.from(document.querySelectorAll('.home-recent .recent-flow')).filter(x=>x.offsetWidth).length"),width<=800?3:5);
+        assert.equal(await ev("getComputedStyle(document.querySelector('.home-numbers')).gridTemplateColumns.split(' ').length"),width<=800?2:4);
+        assert.equal(await ev("Array.from(document.querySelectorAll('.quick>button')).filter(x=>x.offsetWidth).length"),width<=800?4:6);
+      }
+      if (label === "space form") {
+        assert.ok(await ev(`[...document.querySelectorAll(".sheet input, .sheet button")].every(el=>{
+          const r=el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))
+        })`), "space form hit targets " + width);
+      }
+      if (label==="construction log" && width<=800) {
+        assert.ok(await ev(`document.querySelector(".detail-actions").getBoundingClientRect().bottom<=document.querySelector("header nav").getBoundingClientRect().top+1`),"detail action clearance");
+      }
+      if (process.env.NESTORY_WORK_IMAGES && label.startsWith("construction")) {
+        const shot = await call("Page.captureScreenshot", {format:"png"});
+        require("node:fs").writeFileSync(join(process.env.NESTORY_WORK_IMAGES,label.replaceAll(" ","-") + width + ".png"), Buffer.from(shot.data,"base64"));
+      }
+      if (process.env.NESTORY_PROFILE_IMAGES && ["profile","space form","space list","invite","dark profile 森林绿"].includes(label)) {
+        const shot = await call("Page.captureScreenshot", {format:"png"});
+        require("node:fs").writeFileSync(join(process.env.NESTORY_PROFILE_IMAGES,label + width + ".png"),Buffer.from(shot.data,"base64"));
+      }
     }
   }
+  async function checkModalScroll() {
+    await click("我的");
+    const layout = () => ev(`(() => {
+      const rect = document.querySelector('header .wrap').getBoundingClientRect();
+      const nav = document.querySelector('header nav').getBoundingClientRect();
+      return {left: rect.left, width: rect.width, bodyWidth: document.body.clientWidth, navLeft: nav.left, navWidth: nav.width, y: scrollY};
+    })()`);
+    const locked = () => ev("getComputedStyle(document.documentElement).overflowY === 'hidden'");
+    for (const width of [375, 390, 430, 1350]) {
+      for (const tall of [false, true]) {
+        await call("Emulation.setDeviceMetricsOverride", {
+          width, height: tall ? 820 : 1500, deviceScaleFactor: 1, mobile: false,
+        });
+        await ev(`document.querySelector('main').style.minHeight = '${tall ? "1800px" : ""}'; window.scrollTo(0, ${tall ? 120 : 0})`);
+        await delay(80);
+        assert.equal(await ev("document.documentElement.scrollHeight > innerHeight"), tall);
+        if (tall) assert.equal(await ev("scrollY"), 120);
+        const before = await layout();
+        assert.equal(await locked(), false);
+        await openProfile("空间管理");
+        assert.equal(await locked(), true);
+        assert.deepEqual(await layout(), before, `drawer open ${width}, tall=${tall}`);
+        const drawerBounds = await ev(`(() => {
+          const d = document.querySelector('.profile-drawer[open]'), b = d.querySelector('.drawer-body');
+          return {right:d.getBoundingClientRect().right, inner:innerWidth, panel:d.clientWidth, scroll:b.scrollWidth, content:b.clientWidth};
+        })()`);
+        assert.ok(drawerBounds.scroll <= drawerBounds.content && drawerBounds.right === drawerBounds.inner && (width<=800 ? drawerBounds.panel===width : drawerBounds.panel<width), `drawer fits ${width}: ${JSON.stringify(drawerBounds)}`);
+        if (width === 1350 && tall) {
+          await call("Input.dispatchMouseEvent", {type: "mouseWheel", x: 20, y: 200, deltaX: 0, deltaY: 150});
+          await delay(120);
+          assert.deepEqual(await layout(), before, "backdrop wheel must not scroll page");
+        }
+        await click("新增空间");
+        assert.equal(await locked(), true);
+        assert.deepEqual(await layout(), before, `nested form open ${width}`);
+        await ev('document.querySelector(".sheet [aria-label=取消]").click()');
+        await saved();
+        assert.equal(await locked(), true, "outer drawer must keep the lock");
+        await backProfile();
+        assert.equal(await locked(), false);
+        assert.deepEqual(await layout(), before, `drawer closed ${width}`);
+        await openProfile("空间管理");
+        await backProfile();
+        assert.deepEqual(await layout(), before, `reopened drawer ${width}`);
+        if (width === 1350 && tall) {
+          console.log("Reserved desktop scrollbar gutter:", width - before.bodyWidth, "px");
+          await call("Input.dispatchMouseEvent", {type: "mouseWheel", x: 20, y: 200, deltaX: 0, deltaY: 150});
+          await until(async () => (await ev("scrollY")) > before.y);
+        }
+      }
+    }
+    await ev("document.querySelector('main').style.minHeight = ''; window.scrollTo(0, 0)");
+    await click("采购");
+    const before = await layout();
+    await click("新增采购");
+    assert.equal(await locked(), true);
+    assert.deepEqual(await layout(), before, "standalone form open");
+    await ev('document.querySelector(".sheet [aria-label=取消]").click()');
+    await saved();
+    assert.equal(await locked(), false);
+    assert.deepEqual(await layout(), before, "standalone form closed");
+    console.log("UI01 OK: short/long pages, repeated drawer and nested form, 375/390/430/1350 widths");
+  }
+  async function checkTimeline() {
+    await click("施工");
+    await ev(`(() => {
+      const key = "nestory:pages-demo:v1", data = JSON.parse(localStorage.getItem(key));
+      const p = data.projects[0];
+      p.construction.stages = ["拆改","水电","泥瓦","木工","油漆施工","主材及设备安装","定制柜安装","家具家电进场","收尾及竣工验收"].map((name,n)=>({
+        id:"s"+n, name, order:n, status:n<4?"completed":n===4?"active":"planned",
+        start:null,end:null,actualStart:null,actualEnd:n<4?"2026-12-25":null,
+        progress:n<4?100:n===4?null:0,owner:n===4?"测试负责人":"",space:null,note:"",required:false
+      }));
+      localStorage.setItem(key,JSON.stringify(data));
+    })()`);
+    await call("Page.reload");
+    await until(()=>has("公开演示"));
+    await click("施工");
+    await until(()=>has("填写进度"));
+    assert.ok(await has("待补全"));
+    assert.equal(await ev('document.querySelectorAll(".construction-stage").length'),5);
+    await checkWidths("construction overview");
+    for(const theme of ["forest","coffee","blue","charcoal"]){
+      await ev(`document.querySelector('.shell').classList.add('dark');document.querySelector('.shell').dataset.theme=${JSON.stringify(theme)}`);
+      await checkWidths("construction dark "+theme);
+    }
+    await ev("document.querySelector('.shell').classList.remove('dark');document.querySelector('.shell').dataset.theme='forest'");
+    await click("填写进度");
+    await fill("实际进度 (%)","63");
+    await click("保存");
+    await saved();
+    assert.ok(await ev('document.querySelector(".active .percent").textContent.trim()==="63%"'));
+    await ev('document.querySelector(".group-toggle").click()');
+    assert.equal(await ev('document.querySelectorAll(".construction-stage").length'),9);
+    await ev('window.scrollTo(0,250)');
+    const y=await ev("window.scrollY");
+    await ev('document.querySelector(".active .construction-stage").click()');
+    await click("返回阶段");
+    assert.equal(await ev("window.scrollY"),y);
+    assert.equal(await ev('document.querySelectorAll(".construction-stage").length'),9);
+    await click("筛选");
+    await ev('const owner=document.querySelector("dialog[open] label:last-of-type select");owner.selectedIndex=1;owner.dispatchEvent(new Event("change"))');
+    await click("查看结果");
+    assert.equal(await ev('document.querySelectorAll(".construction-stage").length'),1);
+    await click("重置");
+  }
+  async function checkCategoryPicker() {
+    const field = "document.querySelector('.purchase-list .selectors select')";
+    if (!(await ev("CSS.supports('appearance', 'base-select')"))) return;
+    const press = async (key, windowsVirtualKeyCode) => {
+      for (const type of ["keyDown", "keyUp"])
+        await call("Input.dispatchKeyEvent", { type, key, windowsVirtualKeyCode });
+    };
+    for (const width of [375, 1350]) {
+      await call("Emulation.setDeviceMetricsOverride", {
+        width, height: 820, deviceScaleFactor: 1, mobile: false,
+      });
+      await delay(100);
+      const touch = width === 375;
+      await call("Emulation.setTouchEmulationEnabled", { enabled: touch });
+      if (touch) await click("筛选");
+      const point = await ev(`(() => {
+        const r = ${field}.getBoundingClientRect();
+        return {x: r.x + 16, y: r.y + 16};
+      })()`);
+      if (touch) {
+        await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+        await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        for (const type of ["mousePressed", "mouseReleased"])
+          await call("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+      }
+      await until(() => ev(field + ".matches(':open')"));
+      assert.equal(await ev(`getComputedStyle(${field}).appearance`), "base-select");
+      if (touch) await press("Escape", 27);
+      else {
+        await press("ArrowDown", 40);
+        await press("Enter", 13);
+      }
+      await until(() => ev("!" + field + ".matches(':open')"));
+      assert.equal(await ev(field + ".selectedIndex"), touch ? 0 : 1);
+      if (!touch) await click("重置");
+    }
+  }
+  async function checkPurchaseParameters() {
+    const set = (label, value) =>
+      ev(`(()=>{const e=document.querySelector('[aria-label="${label}"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const remove = (i) =>
+      ev(`document.querySelector('[aria-label="删除参数 ${i}"]').click()`);
+    await click("采购");
+    const name = pages ? "客厅窗帘" : "参数测试采购";
+    const openPurchase = async () => {
+      const selector = `'.purchase-list .expense .name[title="${name}"]'`;
+      await until(() => ev(`!!document.querySelector(${selector})?.offsetWidth`));
+      await ev(`document.querySelector(${selector}).closest('button').click()`);
+    };
+    if (!pages) {
+      await click("新增采购");
+      await fill("采购名称", name);
+      await click("保存");
+      await saved();
+    }
+    if (pages) await checkCategoryPicker();
+    await checkWidths("purchase list");
+    if (pages) {
+      assert.ok(await ev(String.raw`/\d{4}\.\d{2}\.\d{2}/.test(document.querySelector('.purchase-list .expense').innerText)`));
+      assert.ok(await ev(`(() => {
+        const head = getComputedStyle(document.querySelector('.purchase-list .columns'));
+        return parseFloat(head.fontSize) >= 15 && Number(head.fontWeight) >= 700;
+      })()`));
+    }
+    await openPurchase();
+    if (pages) await until(() => has("棉麻"));
+    await click("添加方案");
+    await fill("方案名称", "参数测试方案");
+    await fill("含费总价（元）", "500");
+    await set("参数名称 1", "面料");
+    await click("保存");
+    await until(() => has("第 1 个参数请填写完整"));
+    await set("参数内容 1", "实木");
+    await click("添加参数");
+    await set("参数名称 2", " 面料 ");
+    await set("参数内容 2", "重复");
+    await click("保存");
+    await until(() => has("参数名称重复"));
+    await set("参数名称 2", "规格");
+    await set("参数内容 2", "A=B");
+    await click("添加参数");
+    await set("参数名称 3", "删除项");
+    await remove(3);
+    await click("添加参数");
+    await fill("优缺点与考量", "按米收费，可选款式多");
+    await checkWidths("purchase parameters");
+    for (const width of [375, 390, 430, 1350]) {
+      await call("Emulation.setDeviceMetricsOverride", {
+        width, height: 820, deviceScaleFactor: 1, mobile: false,
+      });
+      await delay(80);
+      assert.ok(await ev(`[...document.querySelectorAll('.parameter-row')].every(r=>r.scrollWidth<=r.clientWidth)`));
+    }
+    await ev("document.querySelector('.sheet .primary').click();document.querySelector('.sheet .primary').click()");
+    await saved();
+    await until(() => has("按米收费，可选款式多"));
+    assert.ok(await has("A=B"));
+    assert.ok(!(await has("删除项")));
+    assert.equal(await ev("[...document.querySelectorAll('.matrix thead th')].filter(x=>x.textContent.includes('参数测试方案')).length"), 1);
+    if (pages) assert.ok(await has("棉麻"));
+    await click("添加方案");
+    await set("参数名称 1", "取消项");
+    await ev("document.querySelector('[aria-label=取消]').click()");
+    await click("添加方案");
+    assert.equal(await ev("document.querySelector('[aria-label=\"参数名称 1\"]').value"), "");
+    await fill("方案名称", "无参数方案");
+    await remove(1);
+    await click("保存");
+    await saved();
+    await click("‹ 返回清单");
+    await openPurchase();
+    await until(() => has("无参数方案"));
+    await call("Page.reload");
+    await click("采购");
+    await openPurchase();
+    await until(() => has("A=B"));
+    await click("选定方案");
+    await fill("原因", "测试采购进度");
+    await click("保存");
+    await saved();
+    await click("确认下单");
+    await click("确认更新");
+    await saved();
+    await until(() => has("确认到货"));
+    await call("Page.reload");
+    await click("采购");
+    await openPurchase();
+    await until(() => has("确认到货"));
+    await checkWidths("purchase progress");
+    assert.deepEqual(errors, []);
+    console.log("CMP01–03 OK: add/remove, optional, validation, duplicate submit, old parameters (Pages), reload, 375/390/430/1350 widths");
+    await Promise.race([call("Browser.close"), delay(1500)]);
+  }
   if (pages) {
+    if (process.env.NESTORY_TEST_HOME === "1") {
+      await until(() => has("采购概况"));
+      const fixture = async (change) => {
+        await ev("(()=>{const k='nestory:pages-demo:v1',data=JSON.parse(localStorage.getItem(k)),p=data.projects[0];"+change+";localStorage.setItem(k,JSON.stringify(data))})()");
+        await call("Page.reload");
+        await until(() => has("采购概况"));
+      };
+      await fixture("p.plans=Array.from({length:5},(_,i)=>({...p.plans[0],id:'plan'+i,day:'2020-01-0'+(5-i)}));p.purchases[0].deadline='2020-01-01'");
+      const countTasks = () => ev("document.querySelectorAll('.home-tasks .line').length");
+      const checkHomeLayout = async () => {
+        for (const width of [375, 390, 430, 801, 1350]) {
+          await call("Emulation.setDeviceMetricsOverride", {
+            width, height: 820, deviceScaleFactor: 1, mobile: false,
+          });
+          await delay(80);
+          const layout = await ev(`(() => {
+            const sections = [".hero", ".home-tasks", ".home-money", ".quick", ".home-purchases", ".home-recent"]
+              .map(selector => document.querySelector(".overview " + selector))
+              .filter(Boolean).map(section => section.getBoundingClientRect());
+            return {
+              stacked: sections.every((rect, i) => Math.abs(rect.left-sections[0].left)<1 && Math.abs(rect.width-sections[0].width)<1 && (!i || rect.top>sections[i-1].bottom)),
+              columns: getComputedStyle(document.querySelector(".purchase-counts")).gridTemplateColumns.split(" ").length,
+              overflow: document.documentElement.scrollWidth>innerWidth
+            };
+          })()`);
+          assert.equal(layout.overflow, false, "overview overflow " + width);
+          assert.ok(layout.stacked, "overview section order and width " + width);
+          assert.equal(layout.columns, width > 800 ? 8 : 4, "purchase columns " + width);
+        }
+      };
+      assert.equal(await countTasks(),3);
+      await checkHomeLayout();
+      assert.ok(await ev("document.querySelector('.home-tasks .line').innerText.includes('已逾期 2020-01-01')"));
+      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
+      assert.ok(await countTasks()>=6);
+      await checkHomeLayout();
+      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
+      assert.equal(await countTasks(),3);
+      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
+      await ev("[...document.querySelectorAll('.home-tasks .line')].find(b=>b.innerText.includes('最晚下单')).click()");
+      await until(()=>has("返回清单"));
+      await click("总览");
+      assert.equal(await countTasks(),3);
+      for (const count of [3, 2, 1]) {
+        await fixture("p.plans=p.plans.slice(0,"+count+");p.purchases[0].deadline=''");
+        assert.equal(await countTasks(), count);
+        await checkHomeLayout();
+      }
+      await fixture("p.plans=[];p.purchases=[];p.offers=[];p.entries=[];p.construction.inspections=[];p.construction.issues=[]");
+      await until(()=>has("暂无待处理事项"));
+      await checkHomeLayout();
+      await checkWidths("overview empty");
+      await fixture("p.permission={role:'viewer',finance:true}");
+      assert.equal(await ev("!!document.querySelector('.overview .quick')"),false);
+      assert.deepEqual(errors,[]);
+      console.log("H02, H04 OK");
+      await Promise.race([call("Browser.close"),delay(1500)]);
+      return;
+    }
+    if (process.env.NESTORY_TEST_MODAL_SCROLL === "1") {
+      await checkModalScroll();
+      await Promise.race([call("Browser.close"), delay(1500)]);
+      return;
+    }
+    await checkTimeline();
+    if (process.env.NESTORY_TEST_PARAMETERS === "1") {
+      await checkPurchaseParameters();
+      return;
+    }
     await click("预算");
     await ev(`(()=>{
       const k='nestory:pages-demo:v1',data=JSON.parse(localStorage.getItem(k)),p=data.projects[0];
@@ -173,11 +541,11 @@ async function main() {
     await until(() => has("42 项费用"));
     const metricValues = () =>
       ev(
-        "[...document.querySelectorAll('.budget-metrics .stats button b')].map(e=>e.textContent.trim())",
+        "[...document.querySelectorAll('.budget-metrics .stats button b, .home-numbers button:not(:first-child) b')].map(e=>e.textContent.trim())",
       );
     const metricLabels = () =>
       ev(
-        "[...document.querySelectorAll('.budget-metrics .stats button')].map(e=>e.textContent.replace(e.querySelector('b').textContent,'').trim())",
+        "[...document.querySelectorAll('.budget-metrics .stats button, .home-numbers button:not(:first-child)')].map(e=>e.textContent.replace(e.querySelector('b').textContent,'').trim())",
       );
     const overviewMetrics = await metricValues();
     assert.deepEqual(overviewMetrics, [
@@ -190,13 +558,26 @@ async function main() {
       assert.deepEqual(await metricValues(), overviewMetrics);
       assert.equal(
         await ev(
-          "document.querySelector('.budget-metrics .row strong').textContent.trim()",
+          "document.querySelector('.budget-metrics .row strong, .home-numbers button:first-child span').firstChild.textContent.trim()",
         ),
         "剩余预算",
       );
     };
     await checkSummary();
     await checkWidths("overview budget summary");
+    assert.equal(await ev("document.querySelector('.home-numbers em').innerText"),"预计超支");
+    await ev("document.querySelector('.purchase-counts button:nth-child(2)').click()");
+    await until(()=>ev("document.querySelector('[aria-label=状态筛选] [aria-pressed=true]')?.textContent.includes('待选购')"));
+    await click("总览");
+    await click("施工记录");
+    await until(()=>ev("!!document.querySelector('.construction-form,dialog[aria-label=选择施工阶段][open]')"));
+    await ev("document.querySelector('.construction-form [aria-label=取消],dialog[aria-label=选择施工阶段] [aria-label=关闭]')?.click()");
+    await click("总览");
+    await click("新增采购");
+    await until(()=>ev("!!document.querySelector('.mask')"));
+    await ev("document.querySelector('.mask [aria-label=取消]').click()");
+    await saved();
+    await click("总览");
     await ev("document.querySelector('[aria-label=隐藏金额]').click()");
     assert.deepEqual(await metricValues(), ["••••", "••••", "••••"]);
     await ev("document.querySelector('[aria-label=显示金额]').click()");
@@ -209,7 +590,7 @@ async function main() {
         await click(source);
         await checkSummary();
         await ev(
-          "document.querySelectorAll('.budget-metrics .stats button')[" +
+          "document.querySelectorAll('.budget-metrics .stats button, .home-numbers button:not(:first-child)')[" +
             i +
             "].click()",
         );
@@ -436,7 +817,7 @@ async function main() {
     await click("重置");
     await setFlow("流水类型筛选", "退款");
     assert.equal(await flowCount(), 1);
-    assert.ok(await has("¥-1.00"));
+    assert.ok(await has("+¥1.00"));
     await ev("document.querySelector('[aria-label=隐藏金额]').click()");
     await ev("document.querySelector('.flow-list .expense').click()");
     assert.ok(await ev("!document.querySelector('.flow-list dialog footer')"));
@@ -493,13 +874,13 @@ async function main() {
     const contrast = (a, b) =>
       (Math.max(luminance(a), luminance(b)) + 0.05) /
       (Math.min(luminance(a), luminance(b)) + 0.05);
-    const toggleDark = () =>
-      ev(
-        "[...document.querySelectorAll('button.line')].find(e=>e.textContent.includes('深色模式')).click()",
-      );
-    const themeNames = ["森林绿", "暖奶咖", "雾霾蓝", "炭黑"];
+    const systemColor = (value) => call("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value }],
+    });
+    const isDark = () => ev("document.querySelector('.shell').classList.contains('dark')");
+    const themeNames = ["森林绿", "暖奶咖", "雾霾蓝", "石墨黑"];
     const themeIds = ["forest", "coffee", "blue", "charcoal"];
-    const lightColors = ["#31634e", "#845837", "#40668c", "#353538"];
+    const lightColors = ["#31634e", "#946849", "#486d91", "#353538"];
     const darkBg = new Set(),
       darkPaper = new Set(),
       darkAccent = new Set();
@@ -511,7 +892,21 @@ async function main() {
         Buffer.from(shot.data, "base64"),
       );
     };
-    await toggleDark();
+    await openProfile("外观与显示");
+    assert.equal(await ev("document.querySelector('.mode-options [aria-pressed=true]').textContent.trim()"), "跟随系统");
+    assert.equal(await ev("document.querySelector('.shell').dataset.theme"), "forest");
+    await systemColor("dark");
+    await until(isDark);
+    await systemColor("light");
+    await until(async () => !(await isDark()));
+    await ev("window.originalSetItem = Storage.prototype.setItem; Storage.prototype.setItem = () => {throw new Error('storage unavailable')}");
+    await click("深色");
+    assert.ok(await has("浏览器未能保存偏好"));
+    await ev("Storage.prototype.setItem = window.originalSetItem");
+    await click("深色");
+    await click("深色");
+    const lightBg = ["#f6f7f3", "#faf7f3", "#f3f6fa", "#f5f5f7"];
+    const semantic = new Set();
     for (let n = 0; n < themeNames.length; n++) {
       await click(themeNames[n]);
       assert.equal(
@@ -547,7 +942,9 @@ async function main() {
         "document.querySelector('.theme-options').scrollIntoView({block:'center'})",
       );
       await themeShot(themeIds[n] + "-profile");
+      await backProfile();
       await click("总览");
+      await checkWidths("dark overview " + themeNames[n]);
       await themeShot(themeIds[n] + "-overview");
       await click("预算");
       await checkWidths("dark budget " + themeNames[n]);
@@ -580,16 +977,22 @@ async function main() {
         await ev("document.querySelector('.sheet [aria-label=取消]').click()");
       }
       await click("我的");
-      await toggleDark();
+      await openProfile("外观与显示");
+      await click("浅色");
       const light = await palette();
-      assert.equal(light.bg, "#f6f7f3");
-      assert.equal(light.paper, "#fff");
+      assert.equal(light.bg, lightBg[n]);
+      for (const [fg, bg] of [["ink","paper"], ["muted","soft"], ["accent","soft"], ["on-primary","primary"]])
+        assert.ok(contrast(light[fg], light[bg]) >= 4.5, themeNames[n] + " light " + fg);
+      semantic.add([p.success, p.warning, p["danger-badge"], light.success, light.warning, light["danger-badge"]].join());
+      await checkWidths("light profile " + themeNames[n]);
       assert.equal(light.primary, lightColors[n]);
-      await toggleDark();
+      await click("深色");
     }
+    assert.equal(semantic.size, 1);
     assert.deepEqual([darkBg.size, darkPaper.size, darkAccent.size], [4, 4, 4]);
     await call("Page.reload");
     await click("我的");
+    await openProfile("外观与显示");
     assert.equal(
       await ev("document.querySelector('.shell.dark').dataset.theme"),
       "charcoal",
@@ -598,12 +1001,24 @@ async function main() {
       await ev(
         "document.querySelector('.theme-options [aria-pressed=true]').textContent.trim()",
       ),
-      "炭黑",
+      "石墨黑",
     );
-    await toggleDark();
+    await click("浅色");
+    await systemColor("dark");
+    await call("Page.reload");
+    await click("我的");
+    await openProfile("外观与显示");
+    assert.equal(await isDark(), false);
+    await click("跟随系统");
+    await until(isDark);
+    assert.equal(await ev("localStorage.getItem('dark')"), null);
+    await systemColor("light");
+    await until(async () => !(await isDark()));
     await click("森林绿");
+    await backProfile();
+    await openProfile("预算表导入导出");
     await ev(
-      `window.saved=[];URL.createObjectURL=b=>{saved.push(b);return 'about:blank'};HTMLAnchorElement.prototype.click=()=>{};document.querySelectorAll('.data-panel button')[1].click()`,
+      `window.saved=[];URL.createObjectURL=b=>{saved.push(b);return 'about:blank'};HTMLAnchorElement.prototype.click=()=>{};document.querySelector('.data-panel button').click()`,
     );
     await ev(
       `(()=>{const e=document.querySelector('[accept=".xlsx,.xml"]');const d=new DataTransfer();d.items.add(new File([saved[0]],'新项目.xlsx'));e.files=d.files;e.dispatchEvent(new Event('change'))})()`,
@@ -611,6 +1026,9 @@ async function main() {
     await click("确认新建项目");
     await until(() => has("新项目"));
     await click("我的");
+    await click("切换项目");
+    await ev('document.querySelector(".profile-drawer .line:not(:disabled)").click()');
+    await until(() => ev('!document.querySelector(".profile-drawer") && !document.querySelector(".profile-project h2").textContent.includes("新项目")'));
     await ev(
       `(()=>{const data=JSON.parse(localStorage.getItem("nestory:pages-demo:v1"));data.projects=data.projects.slice(0,1); localStorage.setItem('nestory:personal:v1',JSON.stringify(data));})()`,
     );
@@ -619,6 +1037,7 @@ async function main() {
     await until(() => has("返回演示"));
     await click("我的");
     await checkWidths("personal");
+    await openProfile("备份与恢复");
     await ev(
       `window.saved=[];URL.createObjectURL=b=>{saved.push(b);return 'about:blank'};HTMLAnchorElement.prototype.click=()=>{};document.querySelector('.data-panel button').click()`,
     );
@@ -628,6 +1047,7 @@ async function main() {
     );
     await until(() => has("个人备份预览"));
     await click("取消");
+    await backProfile();
     await click("返回演示");
     await until(() => has("公开演示"));
     assert.deepEqual(errors, []);
@@ -639,6 +1059,7 @@ async function main() {
     ev(
       `(()=>{let e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}))})()`,
     );
+  if (lan) assert.equal(await ev("window.isSecureContext"), false);
   await inputValue("input[type=tel]", "13900000001");
   await checkWidths("login");
   await ev(
@@ -662,6 +1083,15 @@ async function main() {
   await fill("名称", "施工测试");
   await click("确认创建项目");
   await saved();
+  if (process.env.NESTORY_TEST_MODAL_SCROLL === "1") {
+    await checkModalScroll();
+    await Promise.race([call("Browser.close"), delay(1500)]);
+    return;
+  }
+  if (process.env.NESTORY_TEST_PARAMETERS === "1") {
+    await checkPurchaseParameters();
+    return;
+  }
   await click("预算");
   await until(() => has("暂无费用明细"));
   await checkWidths("empty budget");
@@ -680,6 +1110,61 @@ async function main() {
   );
   await click("确认新增费用");
   await saved();
+  const openHistory = async () => {
+    await ev("document.querySelector('.budget-more summary').click()");
+    await click("补录付款");
+  };
+  await openHistory();
+  await checkWidths("history form");
+  await fill("金额（元）", "5");
+  await fill("统计截止日", "");
+  assert.equal(await ev("document.querySelector('.sheet input[type=date]').checkValidity()"), false);
+  await ev("document.querySelector('.sheet [aria-label=取消]').click()");
+  await saved();
+  await openHistory();
+  await fill("金额（元）", "5");
+  await fill("统计截止日", "2026-01-01");
+  await ev("(()=>{const f=document.querySelector('.sheet');f.requestSubmit();f.requestSubmit()})()");
+  await saved();
+  await click("总览");
+  await until(() => ev("document.querySelector('.recent-flow-info')?.innerText.includes('· 付款')"));
+  assert.equal(await ev("document.querySelector('.recent-flow-amount').innerText"), "−¥5.00");
+  assert.equal(await ev("document.querySelector('.recent-flow-info').innerText.includes('已入账')"), false);
+  await checkWidths("history overview");
+  await ev("document.querySelector('.recent-flow').click()");
+  await until(() => ev("document.querySelectorAll('.flow-row').length===1"));
+  assert.ok(await ev("document.querySelector('.flow-row .flow-kind').innerText === '付款'"));
+  assert.equal(await ev("document.querySelector('.flow-row .badge')"), null);
+  await until(() => ev("!!document.querySelector('.flow-list dialog[open]')"));
+  await ev("document.querySelector('[aria-label=关闭流水详情]').click()");
+  const selectFlow = async (label, value) =>
+    ev(`(()=>{const s=document.querySelector('[aria-label="'+${JSON.stringify(label)}+'"]');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  assert.deepEqual(
+    await ev("Array.from(document.querySelector('[aria-label=流水类型筛选]').options, o => o.text)"),
+    ["全部类型", "付款", "退款"],
+  );
+  await selectFlow("流水类型筛选", "付款");
+  assert.equal(await ev("document.querySelectorAll('.flow-row').length"), 1);
+  await checkWidths("history flow");
+  await ev("document.querySelector('.flow-row .expense').click()");
+  const flowDetail = () => ev("document.querySelector('.flow-list dialog').innerText");
+  assert.match(await flowDetail(), /付款金额[\s\S]*历史补录[\s\S]*统计截止日[\s\S]*2026\.01\.01/);
+  await checkWidths("opening detail");
+  await ev("[...document.querySelectorAll('.flow-list dialog button')].find(b => b.textContent.trim() === '退款').click()");
+  assert.ok(await ev("document.querySelectorAll('.sheet select')[1].value"));
+  await fill("金额（元）", "1");
+  await click("确认退款");
+  await saved();
+  await selectFlow("流水类型筛选", "退款");
+  await until(() => ev("document.querySelector('.flow-row b')?.innerText === '+¥1.00'"));
+  assert.equal(await ev("document.querySelectorAll('.flow-row').length"), 1);
+  await click("预算明细");
+  await ev("document.querySelector('.expense').click()");
+  assert.equal(await ev("document.querySelector('.expense-list dialog').innerText.includes('历史补录')"), false);
+  assert.ok(await ev("[...document.querySelectorAll('.expense-list dialog .record')].some(x=>x.innerText.includes('付款') && x.innerText.includes('−¥5.00'))"));
+  assert.ok(await has("−¥5.00"));
+  await ev("document.querySelector('.expense-list dialog button[aria-label]')?.click()");
+  await until(() => ev("!document.querySelector('.expense-list dialog[open]')"));
   await click("记一笔");
   await fill("金额（元）", "10");
   const proofBytes =
@@ -691,7 +1176,13 @@ async function main() {
   await click("确认付款");
   await saved();
   await click("资金流水");
+  await selectFlow("流水分组方式", "按流水类型");
+  await selectFlow("流水类型筛选", "付款");
+  await until(() => ev("document.querySelectorAll('.flow-row').length === 2"));
+  assert.deepEqual(await ev("Array.from(document.querySelectorAll('.flow-list .group-heading b'), b=>b.innerText)"), ["付款"]);
+  await checkWidths("merged payments");
   await ev("document.querySelector('.flow-row .expense').click()");
+  assert.match(await flowDetail(), /手动登记[\s\S]*流水日期/);
   assert.equal(
     await ev(
       "(async()=>{const r=await fetch(document.querySelector('.flow-list dialog a').href);return btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())))})()",
@@ -745,6 +1236,7 @@ async function main() {
     };
   })()`);
   await click("我的");
+  await openProfile("成员与权限");
   for (let i = 0; i < 2; i++) {
     await until(() => has("成员数据格式异常"));
     assert.equal(await has("待接受"), false);
@@ -754,15 +1246,67 @@ async function main() {
   }
   await until(() => has("暂无其他成员"));
   assert.equal(await has("撤销邀请"), false);
+  await backProfile();
   await until(() => has("数据管理"));
+  assert.equal(await ev('!!document.querySelector(".title select, .profile form")'), false);
   await checkWidths("profile");
+  await click("隐藏金额");
+  await openProfile("预算表导入导出");
+  assert.ok(await ev('document.querySelector(".data-panel fieldset").disabled'));
+  await backProfile();
+  await click("隐藏金额");
+  await openProfile("空间管理");
+  await until(() => has("当前项目暂无空间"));
+  await checkWidths("empty spaces");
+  await click("新增空间");
+  await checkWidths("space form");
+  await ev('document.querySelector(".sheet [aria-label=取消]").click()');
+  await saved();
+  await click("新增空间");
+  await fill("名称", "   ");
+  await click("确认新增");
+  await until(() => ev('!!document.querySelector(".sheet .warn")'));
+  await fill("名称", "测试空间");
+  await ev('const form=document.querySelector(".sheet");form.requestSubmit();form.requestSubmit()');
+  await saved();
+  await until(() => has("测试空间"));
+  await backProfile();
+  await openProfile("空间管理");
+  assert.equal(await ev('document.querySelectorAll(".config-list li").length'), 1);
+  await checkWidths("space list");
+  await backProfile();
+  await openProfile("预算分类");
+  await click("新增预算分类");
+  await fill("名称", "新增测试分类");
+  await click("确认新增");
+  await saved();
+  await until(() => has("新增测试分类"));
+  await checkWidths("categories");
+  await backProfile();
+  await click("切换项目");
+  assert.ok(await has("创建项目"));
+  await backProfile();
+  await openProfile("操作记录");
+  await checkWidths("audit");
+  await backProfile();
+  await openProfile("备份与恢复");
   await ev(
     `window.backups=[];URL.createObjectURL=b=>{backups.push(b);return "about:blank"};HTMLAnchorElement.prototype.click=()=>{};document.querySelector(".data-panel button").click()`,
   );
   await until(() => has("已发起下载"));
   assert.equal(await ev("backups[0].slice(0,15).text()"), "SQLite format 3");
+  await backProfile();
   await ev("document.querySelector('[aria-label=编辑昵称]').click()");
   await click("取消");
+  await ev("document.querySelector('[aria-label=编辑昵称]').click()");
+  const longName = "测试昵称".repeat(6);
+  await inputValue("input[placeholder=留空恢复默认称呼]", longName);
+  await click("保存昵称");
+  assert.equal(await ev("document.querySelector('.header-account span').textContent"), longName);
+  await checkWidths("header with long nickname");
+  await click("Nestory");
+  assert.equal(await ev("document.querySelector('header nav .on').textContent.trim()"), "总览");
+  await click("我的");
   await click("查看总览");
   await click("施工");
   await until(() => has("暂无施工阶段"));
@@ -771,24 +1315,48 @@ async function main() {
   await click("保存");
   await saved();
   await ev(`document.querySelector('.construction-stage').click()`);
-  await click("更新状态");
+  await click("更新进度");
   await fill("阶段状态", "completed");
-  await click("保存");
   await until(() => has("必验阶段尚未通过验收"));
+  assert.ok(await ev('document.querySelector(".mask .primary").disabled'));
   assert.equal(
     await ev(
-      'document.querySelector(".sheet input[type=date]").value !== null',
+      'document.querySelector(".mask .sheet input[type=date]").value !== null',
     ),
     true,
   );
-  await ev(`document.querySelector('.sheet [aria-label=取消]').click()`);
-  await click("更新状态");
+  await ev(`document.querySelector('.mask .sheet [aria-label=取消]').click()`);
+  await click("更新进度");
   await fill("阶段状态", "active");
   await fill("实际进度 (%)", "75");
   await click("保存");
   await saved();
+  await click("返回阶段");
+  await click("进行中");
+  await checkWidths("construction timeline");
+  await click("筛选");
+  await checkWidths("construction filters");
+  await click("查看结果");
+  await click("更新进度");
+  await fill("实际进度 (%)","80");
+  await click("保存");
+  await saved();
+  assert.ok(await ev('document.querySelector(".construction-stage").innerText.includes("80%")'));
   await click("记日志");
   await fill("施工内容", "现场测试日志");
+  await ev(`(async()=>{
+    const input=document.querySelector(".mask input[type=file]");
+    const canvas=document.createElement("canvas");
+    const ctx=canvas.getContext("2d");
+    ctx.fillStyle="#31634e";
+    ctx.fillRect(0,0,300,150);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+    const dt=new DataTransfer();
+    dt.items.add(new File([blob],"test.png",{type:"image/png"}));
+    input.files=dt.files;
+    input.dispatchEvent(new Event("change"));
+  })()`);
+  await until(()=>has("已选择照片"));
   await call("Network.enable");
   await call("Network.emulateNetworkConditions", {
     offline: true,
@@ -797,9 +1365,9 @@ async function main() {
     uploadThroughput: 0,
   });
   await click("保存");
-  await until(() => ev('!!document.querySelector(".sheet .warn")'));
+  await until(() => ev('!!document.querySelector(".mask .sheet .warn")'));
   assert.equal(
-    await ev('document.querySelector(".sheet textarea").value'),
+    await ev('document.querySelector(".mask .sheet textarea").value'),
     "现场测试日志",
   );
   await call("Network.emulateNetworkConditions", {
@@ -808,9 +1376,14 @@ async function main() {
     downloadThroughput: -1,
     uploadThroughput: -1,
   });
-  await click("保存");
+  await ev('document.querySelector(".mask .primary").click(); document.querySelector(".mask .primary").click()');
   await saved();
+  assert.equal(await ev('document.querySelector(".activity button").innerText.trim()'),"日志 1");
+  await ev('document.querySelector(".construction-stage").click()');
   await until(() => has("现场测试日志"));
+  await until(()=>ev('document.querySelector(".thumb")?.naturalWidth === 300'));
+  await checkWidths("construction log");
+  await ev('document.querySelector("[aria-label=更多操作]").click()');
   await click("新建验收");
   await fill("验收名称", "测试验收");
   await fill("检查内容", "测试检查项");
@@ -818,18 +1391,30 @@ async function main() {
   await fill("结果说明", "需整改");
   await click("提交验收");
   await saved();
-  await click("整改");
+  await ev('document.querySelector(".work-tabs button:nth-child(2)").click()');
+  await until(() => has("不通过 1"));
+  await checkWidths("inspection summary");
+  await click("查看整改");
   await until(() => has("需整改"));
+  await checkWidths("issue summary");
+  await click("返回阶段");
+  assert.ok(await ev('document.querySelector(".work-filters .on").textContent.trim()==="进行中"'));
+  await click("重置");
+  await ev('document.querySelector(".tasks button:nth-child(2)").click()');
   await click("提交整改");
   await fill("整改处理说明", "已处理");
   await click("保存");
   await saved();
+  await ev('document.querySelector(".tasks button:nth-child(3)").click()');
   await click("进行复验");
   await fill("复验说明", "核对合格");
   await click("保存");
   await saved();
-  await until(() => has("已关闭"));
-  await click("更新状态");
+  await click("已关闭");
+  await until(() => ev('!!document.querySelector(".entry .closed")'));
+  await click("施工阶段");
+  await ev('document.querySelector(".construction-stage").click()');
+  await click("更新进度");
   await fill("阶段状态", "completed");
   await click("保存");
   await saved();
@@ -847,7 +1432,7 @@ async function main() {
       true,
       `detail width ${width}`,
     );
-    await click("‹ 返回阶段");
+    await click("返回阶段");
     assert.equal(
       await ev("document.documentElement.scrollWidth<=innerWidth"),
       true,
@@ -856,12 +1441,12 @@ async function main() {
     await click("新增阶段");
     assert.equal(
       await ev(
-        'document.querySelector(".sheet").scrollWidth<=document.querySelector(".sheet").clientWidth',
+        'document.querySelector(".mask .sheet").scrollWidth<=document.querySelector(".mask .sheet").clientWidth',
       ),
       true,
       `form width ${width}`,
     );
-    await ev(`document.querySelector('.sheet [aria-label=取消]').click()`);
+    await ev(`document.querySelector('.mask .sheet [aria-label=取消]').click()`);
     await ev(`document.querySelector('.construction-stage').click()`);
   }
   await click("总览");
@@ -875,7 +1460,7 @@ async function main() {
   await checkWidths("registration");
   await inputValue("input[type=tel]", "13900000002");
   assert.equal(await has("999999"), false);
-  assert.equal(await has("发送验证码"), false);
+  assert.equal(await has("发送验证码"), !!lan);
   assert.equal(
     await ev("document.querySelector('[autocomplete=one-time-code]').value"),
     "",
@@ -883,17 +1468,44 @@ async function main() {
   await inputValue("[autocomplete=one-time-code]", "999999");
   await inputValue("#login-password", "test-account-password");
   await click("确认注册");
-  await until(() => has("设置成功"));
+  if (lan) {
+    await until(() => has("验证码无效或已过期"));
+    await click("返回登录");
+    // Seed a verified test account only after the single-owner backup check.
+    const { ledger } = await import("../ledger.mjs");
+    const { scryptSync } = require("node:crypto");
+    const db = ledger(join(root, "data", "nestory.db"));
+    const salt = "ab".repeat(32);
+    try {
+      db.saveAccount(
+        "lan-viewer",
+        "13900000002",
+        salt,
+        scryptSync("test-account-password", salt, 64).toString("hex"),
+      );
+    } finally {
+      db.close();
+    }
+  } else await until(() => has("设置成功"));
   await inputValue("input[type=tel]", "13900000001");
   await inputValue("#login-password", "123456");
   await click("登录");
   await click("我的");
   await until(() => has("成员与权限"));
-  await inputValue("input[type=tel]", "13900000002");
+  await openProfile("成员与权限");
   await click("邀请成员");
+  await ev('document.querySelector(".profile-drawer [aria-label=返回]").click()');
+  await click("邀请成员");
+  await checkWidths("invite");
+  await inputValue("input[type=tel]", "13900000002");
+  await click("发送邀请");
   await until(() => has("待接受"));
   assert.equal(await ev(`document.body.innerText.split("待接受").length-1`), 1);
   assert.ok(await has("13900000002"));
+  await ev('document.querySelector(".profile-drawer .more").click()');
+  await click("调整权限");
+  await click("取消");
+  await backProfile();
   await click("退出登录");
   await click("忘记密码");
   await until(() => has("发送验证码"));
@@ -907,6 +1519,10 @@ async function main() {
   await click("我的");
   await checkWidths("viewer");
   assert.equal(await has("数据管理"), false);
+  assert.equal(await has(longName), false);
+  await click("Nestory");
+  assert.equal(await ev("document.querySelector('header nav .on').textContent.trim()"), "施工");
+  await click("我的");
   await click("退出登录");
   await until(() => has("欢迎回家"));
   assert.deepEqual(errors, []);

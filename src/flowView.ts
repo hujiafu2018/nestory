@@ -10,13 +10,24 @@ export type Entry = {
   proof: number;
   detail_json: string;
 };
-export const kind = (e: Entry) =>
-  e.kind === "refund" ? "退款" : e.kind === "opening" ? "期初" : "付款";
-export const state = (e: Entry) =>
+export const flowTypes = ["付款", "退款"] as const;
+export const kind = (e: Pick<Entry, "kind">) =>
+  e.kind === "refund" ? flowTypes[1] : flowTypes[0];
+export const entrySource = (e: Pick<Entry, "kind">) =>
+  e.kind === "opening" ? "历史补录" : "手动登记";
+export const state = (e: Pick<Entry, "state">) =>
   e.state === "void" ? "已作废" : e.state === "pending" ? "待确认" : "已入账";
 export const entryDate = (e: Entry) => e.day || e.cutoff || "";
-export const signedAmount = (e: Entry) =>
-  e.kind === "refund" ? -e.amount : e.amount;
+export const signedAmount = (e: Pick<Entry, "kind" | "amount">) =>
+  e.kind === "refund" ? e.amount : -e.amount;
+// Cash direction is presentation-only; persisted amounts and summaries are unchanged.
+export function flowAmount(
+  e: Pick<Entry, "kind" | "amount">,
+  fmt: (n: number | null) => string,
+  hide: boolean,
+) {
+  return hide ? fmt(e.amount) : (e.kind === "refund" ? "+" : "−") + fmt(e.amount);
+}
 export const entryDetails = (e: Entry): { note?: string; reason?: string } => {
   try {
     const value = JSON.parse(e.detail_json);

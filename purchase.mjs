@@ -1,3 +1,4 @@
+import { transition } from "./progress.mjs";
 export const migration = `
 CREATE TABLE IF NOT EXISTS purchases(
  p TEXT REFERENCES projects NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,space TEXT,
@@ -27,8 +28,13 @@ export function purchase({
     check(typeof v === "string" && v.length <= max, "请检查文本长度");
     return v.trim();
   };
-  check(!op || ["offers", "select", "apply"].includes(op), "路径错误", 404);
+  check(!op || ["offers", "select", "apply", "progress"].includes(op), "路径错误", 404);
   const item = id ? obj("purchases", p, id) : null;
+  if (op === "progress") {
+    const progress = transition(item, b, check);
+    run("update purchases set progress=? where p=? and id=?", progress, p, id);
+    return {before:item, after:{...item, progress}};
+  }
   if (!op) {
     const space = b.space || null,
       reference = b.reference || null;
@@ -138,6 +144,7 @@ export function purchase({
   check(offer.item === id, "方案不属于该采购项");
   check(reason, "请填写原因");
   if (op === "select") {
+    check(!item.progress, "请先撤回至已选定再更换方案");
     run(
       "update purchases set selected=?,reason=? where p=? and id=?",
       b.offer,

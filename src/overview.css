@@ -1,0 +1,337 @@
+.overview.wrap {
+  width: min(1200px, 92%);
+  padding-top: 18px;
+}
+.overview .title {
+  margin-bottom: 14px;
+}
+.overview .title select {
+  max-width: 100%;
+  font-size: 24px;
+  font-weight: 650;
+  border-color: transparent;
+  background-color: transparent;
+  padding-left: 0;
+}
+.overview .grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.overview .grid > section {
+  grid-column: 1/-1;
+  margin: 0;
+  padding: 18px 24px;
+}
+.overview .grid .hero {
+  background-image:
+    linear-gradient(90deg, var(--soft) 66%, transparent 86%), url("/home.png");
+  background-color: var(--soft);
+  background-size:
+    auto,
+    auto 100%;
+  background-position:
+    center,
+    right center;
+  background-repeat: no-repeat;
+}
+.shell.dark .overview .hero {
+  background-image:
+    linear-gradient(
+      90deg,
+      var(--soft) 62%,
+      color-mix(in srgb, var(--soft) 40%, transparent) 90%
+    ),
+    url("/home.png");
+}
+.overview .hero > div {
+  width: 60%;
+}
+.overview .hero h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 24px;
+}
+.overview .hero p {
+  margin: 5px 0 13px;
+}
+.overview .bar {
+  margin: 9px 0 12px;
+  height: 7px;
+  background: color-mix(in srgb, var(--primary) 14%, var(--paper));
+}
+.progress-caption {
+  font-size: 14px;
+}
+.home-links {
+  display: flex;
+  gap: 12px;
+}
+.overview .hero button {
+  background: var(--paper);
+  padding: 0 14px;
+}
+.overview .hero button + button {
+  background: transparent;
+  padding: 0;
+}
+.home-numbers,
+.purchase-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 0;
+  margin: 10px 0 6px;
+}
+.home-numbers button,
+.purchase-counts button {
+  flex-direction: column;
+  color: var(--muted);
+  min-width: 0;
+  gap: 5px;
+}
+.home-numbers button {
+  align-items: flex-start;
+  padding-inline: 8%;
+  border-left: 1px solid var(--border);
+  text-align: left;
+}
+.home-numbers button:first-child {
+  padding-left: 0;
+  border: 0;
+}
+.home-numbers b,
+.purchase-counts b {
+  font-size: clamp(18px, 2.1vw, 28px);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.home-numbers button:first-child b {
+  color: var(--accent);
+}
+.overview .danger {
+  color: var(--danger) !important;
+}
+.home-numbers em {
+  font-size: 12px;
+  font-style: normal;
+}
+.overview .warn {
+  margin: 12px 0 0;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+.overview .grid .quick {
+  padding: 12px;
+  gap: 0;
+}
+.overview .quick details {
+  display: none;
+}
+.overview .quick button:hover,
+.purchase-counts button:hover {
+  background: var(--soft);
+  border-radius: 12px;
+}
+.overview .grid .compact {
+  padding-block: 14px;
+}
+.home-tasks .row {
+  min-height: 44px;
+}
+.home-tasks .row span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.home-tasks .row svg {
+  color: var(--accent);
+}
+.overview .line {
+  padding: 12px 0;
+  margin: 0;
+  min-height: 52px;
+}
+.home-tasks .line span {
+  flex: 1;
+}
+.home-tasks small {
+  max-width: 45%;
+}
+.purchase-counts b {
+  font-size: 20px;
+}
+.purchase-counts button:first-child b {
+  color: var(--accent);
+}
+@media (min-width: 801px) {
+  .overview .grid .purchase-counts {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+.overview .recent-flow-info {
+  display: grid;
+  grid-template-columns: 1fr 40%;
+  align-items: center;
+}
+.overview .recent-flow-info small {
+  margin: 0;
+}
+.overview .recent-flow-amount {
+  min-width: 17%;
+  max-width: 48%;
+  overflow-wrap: anywhere;
+}
+.home-fab {
+  position: fixed;
+  bottom: 28px;
+  right: 24px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  color: var(--on-primary);
+  background: var(--primary);
+  z-index: 2;
+  box-shadow: 0 3px 12px var(--card-shadow);
+}
+@media (max-width: 800px) {
+  .overview.wrap {
+    width: calc(100% - 32px);
+    padding-top: 12px;
+  }
+  .overview .title {
+    margin-bottom: 10px;
+  }
+  .overview .title select {
+    font-size: 21px;
+  }
+  .overview .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .overview .grid > section {
+    padding: 12px 15px;
+  }
+  .overview .grid .hero,
+  .shell.dark .overview .grid .hero {
+    background-size:
+      auto,
+      auto,
+      auto 86px;
+    background-position:
+      center,
+      center,
+      right top;
+    background-image:
+      linear-gradient(180deg, transparent 56px, var(--soft) 86px),
+      linear-gradient(90deg, var(--soft) 48%, transparent 74%), url("/home.png");
+  }
+  .shell.dark .overview .grid .hero {
+    background-blend-mode: normal, normal, soft-light;
+  }
+  .overview .hero > div {
+    width: 100%;
+  }
+  .overview .hero h2,
+  .overview .hero p {
+    max-width: 61%;
+  }
+  .overview .hero h2 {
+    font-size: 19px;
+  }
+  .overview .hero p {
+    margin: 5px 0 25px;
+  }
+  .overview .hero button,
+  .progress-caption {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .overview .hero button {
+    padding: 0 10px;
+  }
+  .overview h2 {
+    font-size: 16px;
+  }
+  .home-numbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 5px;
+  }
+  .home-numbers button {
+    font-size: 12px;
+    padding: 0 0 0 8%;
+    justify-content: flex-end;
+  }
+  .home-numbers button:nth-child(odd) {
+    padding: 0;
+    border: 0;
+  }
+  .home-numbers b {
+    font-size: clamp(17px, 4.65vw, 22px);
+  }
+  .overview .grid .quick {
+    padding: 9px 3px;
+  }
+  .overview .quick > button:nth-child(n + 5) {
+    display: none;
+  }
+  .overview .quick details {
+    display: block;
+    flex: 1;
+    position: relative;
+    padding: 0;
+    border: 0;
+    margin: 0;
+  }
+  .overview .quick summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    font-size: 12px;
+    gap: 4px;
+    font-weight: 400;
+  }
+  .overview .quick summary::-webkit-details-marker {
+    display: none;
+  }
+  .overview .quick svg {
+    width: 32px;
+    height: 32px;
+    padding: 7px;
+  }
+  .overview .quick details div {
+    position: absolute;
+    right: 0;
+    top: 100%;
+    z-index: 2;
+    background: var(--paper);
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px var(--card-shadow);
+  }
+  .overview .quick details button {
+    width: 112px;
+    flex-direction: row;
+  }
+  .overview .grid .compact {
+    padding-block: 5px;
+  }
+  .overview .recent-flow-info {
+    display: block;
+  }
+  .overview .recent-flow-info small {
+    margin-top: 4px;
+  }
+  .overview .recent-flow:nth-of-type(n + 4) {
+    display: none;
+  }
+  .home-fab {
+    bottom: calc(86px + env(safe-area-inset-bottom));
+    right: 14px;
+  }
+}

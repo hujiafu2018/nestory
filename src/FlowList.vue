@@ -17,13 +17,15 @@ import {
   kind,
   state,
   entryDate,
-  signedAmount,
+  flowAmount,
+  flowTypes,
+  entrySource,
   entryDetails,
   flowGroups,
   flowSorts,
   orderEntries,
 } from "./flowView";
-import { useListChrome } from "./listChrome";
+import { displayDate, useListChrome } from "./listChrome";
 
 const props = defineProps<{
   s: {
@@ -54,7 +56,6 @@ const months = computed(() =>
   [...new Set(props.s.entries.map(month))].sort((a, b) => b.localeCompare(a)),
 );
 const statuses = ["全部", "已入账", "待确认", "已作废"];
-const types = ["付款", "退款", "期初"];
 const keyword = ref(""),
   typeFilter = ref(""),
   monthFilter = ref(""),
@@ -66,14 +67,17 @@ const storageKey = props.preference + ":flow:" + props.s.projectId;
 function prefs() {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey) || "{}");
+    const flags =
+      value.expanded && typeof value.expanded === "object"
+        ? value.expanded
+        : {};
+    const previous = flags["按流水类型:历史支出"] ?? flags["按流水类型:期初"];
+    if (typeof previous === "boolean") flags["按流水类型:付款"] ??= previous;
     return {
       mode: flowGroups.includes(value.mode)
         ? String(value.mode)
         : flowGroups[0],
-      expanded:
-        value.expanded && typeof value.expanded === "object"
-          ? value.expanded
-          : {},
+      expanded: flags,
     };
   } catch {
     return { mode: flowGroups[0], expanded: {} };
@@ -98,8 +102,8 @@ const base = computed(() =>
       (!typeFilter.value || kind(e) === typeFilter.value) &&
       (!monthFilter.value || month(e) === monthFilter.value) &&
       (!query.value ||
-        [name(e), entryDate(e), e.id, e.batch].some((v) =>
-          v.toLowerCase().includes(query.value),
+        [name(e), entryDate(e), displayDate(entryDate(e)), e.id, e.batch].some(
+          (v) => v.toLowerCase().includes(query.value),
         )),
   ),
 );
@@ -118,6 +122,11 @@ const rows = computed(() =>
     ),
     sort.value,
   ),
+);
+const showStatus = computed(
+  () =>
+    props.s.entries.some((e) => e.state !== "posted") ||
+    statusFilter.value !== statuses[0],
 );
 const grouped = computed(() => group.value !== flowGroups[3]);
 const sections = computed(() => {
@@ -188,7 +197,7 @@ const { panel, menu, position, current, show, close, toolbar, toolbarHeight } =
 const detail = computed(() =>
   current.value ? entryDetails(current.value) : {},
 );
-const dateLabel = (e: Entry) => entryDate(e) || "—";
+const dateLabel = (e: Entry) => displayDate(entryDate(e));
 function action(type: string) {
   const e = current.value;
   if (!e || props.hide) return;
@@ -198,11 +207,18 @@ function action(type: string) {
 function viewProof() {
   if (current.value && !props.hide) emit("proof", current.value.batch);
 }
+defineExpose({
+  show,
+  pending() {
+    statusFilter.value = "待确认";
+  },
+});
 </script>
 
 <template>
   <div
     class="expense-list flow-list"
+    :class="{ 'without-status': !showStatus }"
     :style="{ '--toolbar-height': toolbarHeight + 'px' }"
   >
     <div ref="toolbar" class="tools">
@@ -227,7 +243,7 @@ function viewProof() {
         <div class="selectors" :class="{ expanded: advanced }">
           <select v-model="typeFilter" aria-label="流水类型筛选">
             <option value="">全部类型</option>
-            <option v-for="t in types" :key="t">{{ t }}</option>
+            <option v-for="t in flowTypes" :key="t">{{ t }}</option>
           </select>
           <select v-model="monthFilter" aria-label="流水月份筛选">
             <option value="">全部月份</option>
@@ -267,7 +283,8 @@ function viewProof() {
       </div>
       <div v-if="rows.length" class="columns desktop">
         <span>费用名称</span><span>流水日期</span><span>流水类型</span
-        ><span>金额</span><span>入账状态</span><span>操作</span>
+        ><span>金额</span><span v-if="showStatus">入账状态</span
+        ><span>操作</span>
       </div>
     </div>
     <div v-if="!rows.length" class="empty">
@@ -304,9 +321,11 @@ function viewProof() {
             <span class="desktop date">{{ dateLabel(e) }}</span>
             <span class="desktop flow-kind">{{ kind(e) }}</span>
             <b :class="{ refund: e.kind === 'refund' }">{{
-              fmt(signedAmount(e))
+              flowAmount(e, fmt, hide)
             }}</b>
-            <span class="badge" :data-state="state(e)">{{ state(e) }}</span>
+            <span v-if="showStatus" class="badge" :data-state="state(e)">{{
+              state(e)
+            }}</span>
             <small class="mobile">{{ dateLabel(e) }} · {{ kind(e) }}</small>
             <ChevronRight class="mobile" />
           </button>
@@ -341,17 +360,23 @@ function viewProof() {
             <div class="amount-card">
               <div class="row">
                 <span>{{ kind(current) }}金额</span
-                ><span class="badge" :data-state="state(current)">{{
-                  state(current)
-                }}</span>
+                ><span
+                  v-if="showStatus"
+                  class="badge"
+                  :data-state="state(current)"
+                  >{{ state(current) }}</span
+                >
               </div>
               <strong :class="{ refund: current.kind === 'refund' }">{{
-                fmt(signedAmount(current))
+                flowAmount(current, fmt, hide)
               }}</strong>
             </div>
             <div class="row metric">
+              <span>记录来源</span><b>{{ entrySource(current) }}</b>
+            </div>
+            <div class="row metric">
               <span>{{
-                current.kind === "opening" ? "期初截止日" : "流水日期"
+                current.kind === "opening" ? "统计截止日" : "流水日期"
               }}</span><b>{{ dateLabel(current) }}</b>
             </div>
             <div class="row metric">
@@ -427,14 +452,21 @@ function viewProof() {
 <style scoped src="./budget-list.css"></style>
 <style scoped>
 .flow-list {
-  --cols: minmax(135px, 1.5fr) minmax(96px, 1fr) minmax(72px, 0.8fr)
+  --cols: minmax(96px, 0.6fr) minmax(96px, 1fr) minmax(72px, 0.8fr)
     minmax(104px, 1fr) 90px;
+}
+.flow-list.without-status {
+  --cols: minmax(96px, 1fr) minmax(96px, 1fr) minmax(90px, 0.8fr)
+    minmax(104px, 1fr);
 }
 .columns span:nth-child(2),
 .columns span:nth-child(3),
 .date,
 .flow-kind {
   text-align: center;
+}
+.flow-list.without-status .columns span:nth-child(4) {
+  text-align: right;
 }
 .badge[data-state="已入账"] {
   background: var(--success-bg);
@@ -449,7 +481,7 @@ function viewProof() {
   color: var(--muted);
 }
 .refund {
-  color: var(--accent);
+  color: var(--success);
 }
 .flow-note {
   white-space: pre-wrap;

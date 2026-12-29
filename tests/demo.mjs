@@ -219,3 +219,26 @@ test("Personal opening import validates before writing and stays separate from d
   assert.equal(v.construction.stages[0].status, "active");
   assert.equal((await demo.request("projects"))[0].name, "示例装修项目");
 });
+
+test("FR-PUR-05 Pages preserves progress across reload, without financial writes", async () => {
+  const { store, path, write, snap } = await fixture();
+  const before = await snap();
+  const base = "/purchases/demo-buy/";
+  const offer = "demo-offer-a";
+  await write(base + "select", { offer, reason: "测试" });
+  await assert.rejects(write(base + "progress", { offer, to: "finished" }));
+  for (const to of [
+    "ordered",
+    "received",
+    "pending",
+    "installed",
+    "pending",
+    "received",
+    "finished",
+  ])
+    await write(base + "progress", { offer, to });
+  const after = await createDemoApi(store).request(path + "/overview");
+  assert.equal(after.purchases[0].progress, "finished");
+  assert.deepEqual(after.expenses, before.expenses);
+  assert.deepEqual(after.entries, before.entries);
+});

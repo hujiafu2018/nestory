@@ -1,12 +1,23 @@
 <script setup lang="ts">
+import { nextTick } from "vue";
+import { purchaseStage, stages as purchaseStages } from "../progress.mjs";
+import { uuid } from "./uuid.mjs";
 import BudgetList from "./BudgetList.vue";
 import FlowList from "./FlowList.vue";
-import { kind, state, type Entry } from "./flowView";
+import { kind, state, flowAmount, type Entry } from "./flowView";
 import type { Expense } from "./budgetView";
+import ProfileRow from "./ProfileRow.vue";
+import ProfileDrawer from "./ProfileDrawer.vue";
 import Members from "./Members.vue";
 import DataPanel from "./DataPanel.vue";
 import {
-  Folders,
+  ArrowLeftRight,
+  Moon,
+  Sun,
+  Monitor,
+  DatabaseBackup,
+  FileSpreadsheet,
+  Tags,
   Palette,
   Settings2,
   History,
@@ -22,7 +33,7 @@ import {
 } from "../construction.mjs";
 import { apiUrl, assetUrl, deploymentError, demoMode } from "./deployment";
 import { createDemoApi, importOpening, PERSONAL_KEY } from "./demo.mjs";
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import {
   House,
   Wallet,
@@ -98,18 +109,46 @@ const themes = [
   { id: "forest", name: "森林绿" },
   { id: "coffee", name: "暖奶咖" },
   { id: "blue", name: "雾霾蓝" },
-  { id: "charcoal", name: "炭黑" },
+  { id: "charcoal", name: "石墨黑" },
+] as const;
+const modes = [
+  { id: "light", name: "浅色", icon: Sun },
+  { id: "dark", name: "深色", icon: Moon },
+  { id: "system", name: "跟随系统", icon: Monitor },
 ] as const;
 const savedTheme = Number(localStorage.theme || 0);
-const theme = ref(themes[savedTheme] ? savedTheme : 0),
-  dark = ref(localStorage.dark === "true"),
-  hide = ref(localStorage.hide === "true");
+const theme = ref(themes[savedTheme] ? savedTheme : 0);
+const savedDark = localStorage.getItem("dark");
+const appearance = ref<(typeof modes)[number]["id"]>(
+  savedDark === "true" ? "dark" : savedDark === "false" ? "light" : "system",
+);
+const systemScheme = window.matchMedia("(prefers-color-scheme: dark)");
+const systemDark = ref(systemScheme.matches);
+function syncScheme() {
+  systemDark.value = systemScheme.matches;
+}
+systemScheme.addEventListener("change", syncScheme);
+onBeforeUnmount(() => systemScheme.removeEventListener("change", syncScheme));
+const dark = computed(() =>
+  appearance.value === "system"
+    ? systemDark.value
+    : appearance.value === "dark",
+);
+const modeName = computed(
+  () => modes.find((m) => m.id === appearance.value)?.name,
+);
+const hide = ref(localStorage.hide === "true");
+const preferenceError = ref("");
 function prefs() {
-  Object.assign(localStorage, {
-    theme: theme.value,
-    dark: dark.value,
-    hide: hide.value,
-  });
+  try {
+    localStorage.setItem("theme", String(theme.value));
+    if (appearance.value === "system") localStorage.removeItem("dark");
+    else localStorage.setItem("dark", String(dark.value));
+    localStorage.setItem("hide", String(hide.value));
+    preferenceError.value = "";
+  } catch {
+    preferenceError.value = "浏览器未能保存偏好，刷新后设置可能还原。";
+  }
 }
 const reload = () => window.location.reload();
 const personal =
@@ -150,7 +189,7 @@ async function importFile() {
     hasPersonal.value = !!localStorage.getItem(PERSONAL_KEY);
     err.value =
       e instanceof SyntaxError || e instanceof TypeError
-        ? "无法读取，请选择 Nestory 期初清单 JSON 文件"
+        ? "无法读取，请选择 Nestory 个人清单 JSON 文件"
         : (e as Error).message;
   } finally {
     busy.value = false;
@@ -205,6 +244,7 @@ const projects = ref<Item[]>([]),
   err = ref(""),
   toast = ref(""),
   conflict = ref(false);
+const openingMode = "补录付款";
 const f = ref<Record<string, string>>({}),
   pending = ref(false),
   key = ref(""),
@@ -265,6 +305,141 @@ const plans = computed(
 const work = computed(() =>
   s.value ? constructionSummary(s.value.construction) : null,
 );
+
+const purchasePage = ref<InstanceType<typeof Purchases>>();
+const sitePage = ref<InstanceType<typeof Construction>>();
+const flowPage = ref<InstanceType<typeof FlowList>>();
+const expandedTasks = ref(false);
+const quickArea = ref<HTMLElement>();
+const pastQuick = ref(false);
+watch(quickArea, (el, _, clean) => {
+  pastQuick.value = false;
+  if (!el) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    pastQuick.value = entry.boundingClientRect.bottom <= 0;
+  });
+  observer.observe(el);
+  clean(() => observer.disconnect());
+});
+watch([page, () => s.value?.projectId], () => {
+  expandedTasks.value = false;
+});
+const stageTitle = computed(() => {
+  const active = (s.value?.construction.stages || [])
+    .filter((x) => x.status === "active")
+    .sort((a, b) => a.order - b.order);
+  if (active.length) return active.map((x) => x.name).join("、") + " · 进行中";
+  if (!work.value?.total) return "筹备中";
+  return work.value.completed === work.value.total ? "施工已完成" : "施工进度";
+});
+const purchaseRows = computed(() => {
+  const offers = new Set(s.value?.offers.map((x) => x.item));
+  return (s.value?.purchases || []).map((item) => ({
+    item,
+    label: purchaseStage(item, offers.has(item.id)),
+  }));
+});
+const purchaseCounts = computed(() =>
+  purchaseStages.map((label) => ({
+    label,
+    count: purchaseRows.value.filter((x) => x.label === label).length,
+  })),
+);
+async function visitPurchase(label = "", id = "") {
+  go(2);
+  await nextTick();
+  if (id) purchasePage.value?.show(id);
+  else purchasePage.value?.filterStage(label);
+}
+async function visitFlow(entry?: Entry) {
+  go(1, "资金流水");
+  await nextTick();
+  if (entry) flowPage.value?.show(entry);
+  else flowPage.value?.pending();
+}
+async function quickAction(action: string) {
+  if (moreMenu.value) moreMenu.value.open = false;
+  if (action === "新增采购") {
+    go(2);
+    await nextTick();
+    purchasePage.value?.addPurchase();
+  } else if (action === "施工记录") {
+    goConstruction();
+    await nextTick();
+    sitePage.value?.record();
+  } else open(action);
+}
+const homeActions = [
+  ["付款", "记一笔", Receipt],
+  ["新增费用", "新增费用", NotebookPen],
+  ["退款", "退款", Undo2],
+  ["付款计划", "付款计划", CalendarDays],
+  ["新增采购", "新增采购", ShoppingBag],
+  ["施工记录", "施工记录", Hammer],
+] as const;
+const homeTasks = computed(() => {
+  const rows: {
+    title: string;
+    hint: string;
+    run: () => void;
+    urgent: boolean;
+  }[] = [];
+  const data = s.value;
+  if (!data) return rows;
+  const add = (title: string, hint: string, run: () => void, urgent = false) =>
+    rows.push({ title, hint, run, urgent });
+  const date = today();
+  function payment(p: Snapshot["plans"][number]) {
+    const late = p.day < date;
+    add(
+      (exp(p.expense)?.name || "付款计划") + " · " + fmt(p.amount),
+      (late ? "已逾期 " : "") + p.day,
+      () => {
+        if (role.value === "viewer") return go(1, "付款计划");
+        open("付款", exp(p.expense));
+        if (hide.value) return;
+        f.value.amount = raw(p.amount);
+      },
+      late,
+    );
+  }
+  plans.value.filter((p) => p.day < date).forEach(payment);
+  const summary = work.value;
+  if (summary?.issues)
+    add(
+      summary.issues + " 项待整改 / 复验",
+      "查看整改",
+      () => goConstruction("整改"),
+      true,
+    );
+  if (data.entries.some((e) => e.state === "pending"))
+    add("有待确认流水", "去核对", () => visitFlow());
+  if (summary?.inspections)
+    add(summary.inspections + " 场未完成验收", "查看验收", () =>
+      goConstruction("验收"),
+    );
+  purchaseRows.value
+    .filter(
+      (x) =>
+        x.item.deadline &&
+        x.item.deadline <= date &&
+        ["待选购", "比价中", "已选定"].includes(x.label),
+    )
+    .sort((a, b) => a.item.deadline.localeCompare(b.item.deadline))
+    .forEach(({ item, label }) =>
+      add(item.name + " · " + label, "最晚下单 " + item.deadline, () =>
+        visitPurchase("", item.id),
+      ),
+    );
+  if (role.value !== "viewer") {
+    if (!leaf.value.length)
+      add("添加首个预算分类", "去添加", () => open("分类"));
+    else if (!data.expenses.length)
+      add("添加第一项费用", "去添加", () => open("新增费用"));
+  }
+  plans.value.filter((p) => p.day >= date).forEach(payment);
+  return rows;
+});
 const constructionTab = ref("阶段");
 function goConstruction(tab = "阶段") {
   constructionTab.value = tab;
@@ -320,9 +495,17 @@ async function api(
   }
   const result = await r.json();
   if (!r.ok) {
+    if (
+      r.status === 404 &&
+      path.endsWith("/progress") &&
+      result.message === "路径错误"
+    )
+      throw Error(
+        "当前服务不支持采购进度，请重启 Nestory 后端，刷新页面后重试。",
+      );
     if (r.status === 404 && path.endsWith("/overview")) s.value = undefined;
     if (r.status === 401) {
-      editingName.value = false;
+      panel.value = "";
       nickname.value =
         localStorage.getItem(activeProjectKey + ":nickname") || "";
       f.value = {};
@@ -388,6 +571,7 @@ async function load(id?: string) {
         snap?.permission?.role !== role.value ||
         snap?.permission?.finance !== s.value.permission?.finance)
     ) {
+      panel.value = "";
       spaceMode.value = false;
       editing.value = false;
       mode.value = "";
@@ -406,7 +590,10 @@ async function load(id?: string) {
           }
         : snap;
     if (restricted.value && page.value < 3) page.value = 3;
-    if (!snap) page.value = 0;
+    if (!snap) {
+      panel.value = "";
+      page.value = 0;
+    }
     if (next) localStorage.setItem(activeProjectKey, next.id);
     err.value = "";
     conflict.value = false;
@@ -420,13 +607,70 @@ const nicknameKey = computed(
   () => activeProjectKey + ":nickname" + (identity.value.phone || ""),
 );
 const nickname = ref(localStorage.getItem(nicknameKey.value) || "");
+const maskedPhone = computed(() =>
+  identity.value.phone?.replace(/^(\d{3})\d{4}(\d{4})$/, "$1****$2"),
+);
+const headerName = computed(() => {
+  if (nickname.value) return nickname.value;
+  if (personal) return "本地用户";
+  if (demoMode) return "体验用户";
+  return maskedPhone.value || "项目所有者";
+});
 const nicknameInput = ref(nickname.value),
-  editingName = ref(false);
+  panel = ref<
+    | ""
+    | "编辑昵称"
+    | "切换项目"
+    | "空间管理"
+    | "预算分类"
+    | "预算表导入导出"
+    | "备份与恢复"
+    | "操作记录"
+    | "外观与显示"
+  >("");
+const dataPanel = ref<InstanceType<typeof DataPanel>>();
+const categoryPaths = computed(() => {
+  const categories = s.value?.categories ?? [];
+  const byId = new Map(categories.map((c) => [c.id, c]));
+  return categories.map((c) => {
+    const path = [c.name];
+    let parent = byId.get(c.parent);
+    while (parent && path.length < categories.length) {
+      path.unshift(parent.name);
+      parent = byId.get(parent.parent);
+    }
+    return { id: c.id, name: path.join(" / ") };
+  });
+});
+watch(
+  mode,
+  (value) => {
+    if (panel.value && !value)
+      document
+        .querySelector<HTMLButtonElement>(".drawer-body > button.primary")
+        ?.focus({ preventScroll: true });
+    if (panel.value && value)
+      document
+        .querySelector<HTMLInputElement>("#profile-overlay input")
+        ?.focus();
+  },
+  { flush: "post" },
+);
+function closePanel() {
+  if (mode.value) {
+    if (!busy.value) {
+      mode.value = "";
+      err.value = "";
+    }
+    return;
+  }
+  panel.value = "";
+}
 function saveName() {
   try {
     localStorage.setItem(nicknameKey.value, nicknameInput.value.trim());
     nickname.value = nicknameInput.value.trim();
-    editingName.value = false;
+    panel.value = "";
   } catch (e) {
     error(e);
   }
@@ -442,7 +686,7 @@ async function createFromSheet(
   go(0);
 }
 async function logout() {
-  if (authBusy.value) return;
+  if (authBusy.value || !confirm("确认退出登录？")) return;
   authBusy.value = true;
   try {
     await api("logout", {});
@@ -547,7 +791,7 @@ onMounted(async () => {
       editing.value ||
       busy.value ||
       authBusy.value ||
-      editingName.value
+      panel.value === "编辑昵称"
     )
       return;
     polling = true;
@@ -594,18 +838,25 @@ function viewDemoProof(batch: string, construction = false) {
     error(e);
   }
 }
+function constructionPhotoUrl(id: string) {
+  if (!s.value) return;
+  if (!demo)
+    return apiUrl(
+      "projects/" + s.value.projectId + "/construction-photos/" + id,
+    );
+  try {
+    return demo.constructionPhoto(s.value.projectId, id);
+  } catch {
+    return undefined;
+  }
+}
 function viewConstructionPhoto(id: string) {
   if (!s.value) return;
   if (demo) viewDemoProof(id, true);
-  else
-    window.open(
-      apiUrl("projects/" + s.value.projectId + "/construction-photos/" + id),
-      "_blank",
-      "noopener,noreferrer",
-    );
+  else window.open(constructionPhotoUrl(id), "_blank", "noopener,noreferrer");
 }
 function go(i: number, t = "预算明细") {
-  editingName.value = false;
+  panel.value = "";
   editing.value = false;
   page.value = i;
   if (i !== 3) constructionTab.value = "阶段";
@@ -726,7 +977,8 @@ async function save() {
       const amount = cents(v.amount);
       body = {
         total: amount,
-        kind: m === "退款" ? "refund" : m === "期初" ? "opening" : "payment",
+        kind:
+          m === "退款" ? "refund" : m === openingMode ? "opening" : "payment",
         state: pending.value ? "pending" : "posted",
         lines: [
           {
@@ -736,7 +988,7 @@ async function save() {
               m === "退款" ? [{ originalId: v.originalId, amount }] : undefined,
           },
         ],
-        [m === "期初" ? "cutoff" : "day"]: v.day,
+        [m === openingMode ? "cutoff" : "day"]: v.day,
         reason: v.reason,
         note: v.note,
         proof: proof.value || undefined,
@@ -744,7 +996,7 @@ async function save() {
     }
     const sig = path + JSON.stringify(body);
     if (lastPayload !== sig) {
-      key.value = crypto.randomUUID();
+      key.value = uuid();
       lastPayload = sig;
     }
     const result = await api(path, body, method);
@@ -762,7 +1014,7 @@ async function save() {
   }
 }
 const transaction = computed(() =>
-  ["付款", "期初", "退款"].includes(mode.value),
+  ["付款", openingMode, "退款"].includes(mode.value),
 );
 </script>
 <template>
@@ -774,30 +1026,43 @@ const transaction = computed(() =>
   >
     <header>
       <div class="row wrap">
-        <strong class="brand"><House />Nestory</strong>
+        <button
+          v-if="csrf && s"
+          class="brand"
+          type="button"
+          aria-label="Nestory 返回首页"
+          @click="go(restricted ? 3 : 0)"
+        >
+          <House />Nestory
+        </button>
+        <strong v-else class="brand"><House />Nestory</strong>
         <nav v-if="csrf && s">
           <button
             v-for="(t, i) in tabs"
             v-show="!restricted || i >= 3"
             :class="{ on: i === page }"
+            :aria-current="i === page ? 'page' : undefined"
             @click="go(i)"
           >
             <component :is="icons[i]" />{{ t }}
           </button>
         </nav>
-        <button
-          v-if="csrf && !restricted"
-          :aria-label="hide ? '显示金额' : '隐藏金额'"
-          @click="
-            hide = !hide;
-            prefs();
-          "
-        >
-          <component :is="hide ? EyeOff : Eye" />
-        </button>
+        <div v-if="csrf" class="header-account">
+          <span :title="headerName">{{ headerName }}</span>
+          <button
+            v-if="!restricted"
+            :aria-label="hide ? '显示金额' : '隐藏金额'"
+            @click="
+              hide = !hide;
+              prefs();
+            "
+          >
+            <component :is="hide ? EyeOff : Eye" />
+          </button>
+        </div>
       </div>
     </header>
-    <main class="wrap">
+    <main class="wrap" :class="{ overview: s && !page }">
       <p class="demo-notice" v-if="demoMode">
         <template v-if="personal">
           个人清单仅存此浏览器，清除网站数据后会丢失。
@@ -986,8 +1251,11 @@ const transaction = computed(() =>
       </div>
       <template v-else-if="s">
         <div class="row title">
-          <h1>{{ page ? tabs[page] : s.name }}</h1>
+          <h1 v-if="page || projects.length <= 1">
+            {{ page ? tabs[page] : s.name }}
+          </h1>
           <select
+            v-if="page !== 4 && (page || projects.length > 1)"
             aria-label="切换项目"
             :value="s.projectId"
             @change="switchProject(($event.target as HTMLSelectElement).value)"
@@ -995,33 +1263,201 @@ const transaction = computed(() =>
             <option v-for="p in projects" :value="p.id">{{ p.name }}</option>
           </select>
         </div>
-        <div class="grid" :class="{ budgetPage: page === 1 }">
-          <section v-if="!page || page === 1" class="budget-top">
-            <div v-if="!page" class="hero">
+        <div class="grid" :class="{ budgetPage: page === 1 }"
+        >
+          <template v-if="!page">
+            <section class="hero">
               <div>
-                <small>项目进度</small>
-                <h2>
-                  {{
-                    work?.total
-                      ? `${work.completed} / ${work.total} 阶段完成`
-                      : s.entries.length
-                        ? "记账中"
-                        : "筹备中"
-                  }}
-                </h2>
+                <h2>{{ stageTitle }}</h2>
                 <p>
                   {{ s.spaces.length }} 个空间 · {{ s.expenses.length }} 项费用
                 </p>
+                <div v-if="work?.total" class="row progress-caption">
+                  <span>{{ work.completed }} / {{ work.total }} 阶段完成</span>
+                  <b
+                    >整体进度
+                    {{
+                      work.progress === null ? "待补全" : work.progress + "%"
+                    }}</b
+                  >
+                </div>
+                <div v-if="work?.total && work.progress !== null" class="bar">
+                  <i :style="{ width: work.progress + '%' }" />
+                </div>
+                <div class="home-links">
+                  <button @click="goConstruction()">
+                    查看施工进度 <ChevronRight />
+                  </button>
+                  <button
+                    @click="
+                      go(1);
+                      spaceMode = true;
+                    "
+                  >
+                    空间视图 <ArrowUpRight />
+                  </button>
+                </div>
+              </div>
+            </section>
+            <section
+              class="card home-tasks"
+              :class="{ compact: !homeTasks.length }"
+            >
+              <div class="row">
+                <h2>待处理事项</h2>
+                <span v-if="!homeTasks.length"><Check />暂无待处理事项</span>
                 <button
-                  @click="
-                    go(1);
-                    spaceMode = true;
-                  "
+                  v-if="homeTasks.length > 3"
+                  @click="expandedTasks = !expandedTasks"
+                  :aria-expanded="expandedTasks"
                 >
-                  空间视图 <ArrowUpRight />
+                  {{
+                    expandedTasks ? "收起" : "全部 " + homeTasks.length + " 项"
+                  }}
                 </button>
               </div>
-            </div>
+              <button
+                v-for="(task, i) in homeTasks.slice(
+                  0,
+                  expandedTasks ? undefined : 3,
+                )"
+                :key="i"
+                class="line"
+                @click="task.run()"
+              >
+                <span>{{ task.title }}</span><small
+                  :class="{ danger: task.urgent }"
+                  >{{ task.hint }}</small
+                ><ChevronRight />
+              </button>
+            </section>
+            <section class="card home-money">
+              <div class="row">
+                <h2>预算概览</h2>
+                <button v-if="role === 'owner'" @click="open('项目设置')">
+                  总预算 {{ fmt(s.budget) }} <ChevronRight />
+                </button>
+                <span v-else>总预算 {{ fmt(s.budget) }}</span>
+              </div>
+              <div class="home-numbers">
+                <button @click="go(1)">
+                  <span
+                    >{{ s.incomplete ? "结余上限 · 估算待补全" : "剩余预算" }}
+                    <em v-if="!hide && (s.remaining ?? 0) < 0" class="danger"
+                      >预计超支</em
+                    ></span
+                  >
+                  <b :class="{ danger: !hide && (s.remaining ?? 0) < 0 }">{{
+                    fmt(s.remaining).replace("¥-", "-¥")
+                  }}</b>
+                </button>
+                <button
+                  v-for="metric in budgetMetrics"
+                  :key="metric.field"
+                  @click="go(1, metric.tab)"
+                >
+                  <span>{{ metric.label }}</span><b>{{
+                    fmt(s[metric.field])
+                  }}</b>
+                </button>
+              </div>
+              <button
+                v-if="s.unpriced || s.overpaid"
+                class="warn"
+                @click="go(1, '待核对')"
+              >
+                <span v-if="s.unpriced">{{ s.unpriced }} 项未定价</span>
+                <span v-if="s.overpaid">超付 {{ fmt(s.overpaid) }}</span
+                ><ChevronRight />
+              </button>
+            </section>
+            <section
+              class="card quick"
+              ref="quickArea"
+              v-if="role !== 'viewer'"
+              aria-label="快捷操作"
+            >
+              <button
+                v-for="[action, label, icon] in homeActions"
+                :key="action"
+                @click="quickAction(action)"
+              >
+                <component :is="icon" />{{ label }}
+              </button>
+              <details
+                ref="moreMenu"
+                @keydown.esc="moreMenu?.removeAttribute('open')"
+              >
+                <summary><MoreHorizontal />更多</summary>
+                <div>
+                  <button
+                    v-for="[action, label, icon] in homeActions.slice(4)"
+                    :key="action"
+                    @click="quickAction(action)"
+                  >
+                    <component :is="icon" />{{ label }}
+                  </button>
+                </div>
+              </details>
+            </section>
+            <button
+              v-if="pastQuick && !mode && !panel && role !== 'viewer'"
+              class="home-fab"
+              aria-label="记一笔"
+              @click="open('付款')"
+            >
+              <Receipt />
+            </button>
+            <section class="card home-purchases">
+              <div class="row">
+                <h2>采购概况</h2>
+                <button @click="go(2)">全部采购 <ChevronRight /></button>
+              </div>
+              <div class="purchase-counts">
+                <button @click="go(2)">
+                  全部<b>{{ s.purchases.length }}</b>
+                </button>
+                <button
+                  v-for="item in purchaseCounts"
+                  :key="item.label"
+                  @click="visitPurchase(item.label)"
+                >
+                  {{ item.label }}<b>{{ item.count }}</b>
+                </button>
+              </div>
+            </section>
+            <section class="card home-recent">
+              <div class="row">
+                <h2>近期流水</h2>
+                <button @click="go(1, '资金流水')">
+                  全部流水 <ChevronRight />
+                </button>
+              </div>
+              <p v-if="!s.entries.length">登记付款后，可在这里查看最新记录。</p>
+              <button
+                class="line recent-flow"
+                v-for="e in s.entries.slice(0, 5)"
+                :key="e.id"
+                @click="visitFlow(e)"
+              >
+                <span class="recent-flow-info"
+                  ><span>{{ exp(e.expense)?.name || "未知费用" }}</span>
+                  <small
+                    >{{ e.day || e.cutoff }} · {{ kind(e)
+                    }}<template v-if="e.state !== 'posted'">
+                      · {{ state(e) }}</template
+                    ></small
+                  >
+                </span>
+                <strong
+                  class="recent-flow-amount"
+                  :class="{ refund: e.kind === 'refund' }"
+                  >{{ flowAmount(e, fmt, hide) }}</strong
+                >
+              </button>
+            </section>
+          </template>
+          <section v-if="page === 1" class="budget-top">
             <div class="card budget-metrics">
               <div class="row">
                 <strong>{{
@@ -1105,109 +1541,9 @@ const transaction = computed(() =>
               >
                 <button @click="open('分类')"><Plus />分类</button>
                 <button @click="open('空间')"><Plus />空间</button>
-                <button @click="open('期初')">期初补录</button>
+                <button @click="open(openingMode)">{{ openingMode }}</button>
               </div>
             </details>
-          </section>
-          <section v-if="!page">
-            <div
-              class="card"
-              v-if="work?.total || work?.issues || work?.inspections"
-            >
-              <div class="row">
-                <h2>施工进展</h2>
-                <button @click="goConstruction()">
-                  查看阶段 <ChevronRight />
-                </button>
-              </div>
-              <p>
-                总体进度
-                {{ work?.progress === null ? "待补全" : work?.progress + "%" }}
-              </p>
-              <div v-if="work?.progress !== null" class="bar">
-                <i :style="{ width: work?.progress + '%' }" />
-              </div>
-              <button
-                v-if="work?.issues"
-                class="line"
-                @click="goConstruction('整改')"
-              >
-                {{ work.issues }} 项待整改 / 复验 <ChevronRight />
-              </button>
-              <button
-                v-if="work?.inspections"
-                class="line"
-                @click="goConstruction('验收')"
-              >
-                {{ work.inspections }} 场未完成验收 <ChevronRight />
-              </button>
-            </div>
-            <div class="card">
-              <div class="row">
-                <h2>待处理事项</h2>
-                <button @click="go(1, '付款计划')">
-                  全部计划 <ChevronRight />
-                </button>
-              </div>
-              <button class="line" v-if="!leaf.length" @click="open('分类')">
-                添加首个预算分类 <Plus />
-              </button>
-              <button
-                class="line"
-                v-else-if="!s.expenses.length"
-                @click="open('新增费用')"
-              >
-                添加第一项费用 <Plus />
-              </button>
-              <button
-                v-if="s.entries.some((e) => e.state === 'pending')"
-                class="line"
-                @click="go(1, '资金流水')"
-              >
-                有待确认流水 <ChevronRight />
-              </button>
-              <button
-                class="line"
-                v-for="p in plans.slice(0, 3)"
-                @click="
-                  open('付款', exp(p.expense));
-                  f.amount = raw(p.amount);
-                "
-              >
-                {{ exp(p.expense)?.name }} · {{ fmt(p.amount) }}
-                <small :class="{ danger: p.day < today() }">{{ p.day }}</small>
-              </button>
-              <p
-                v-if="
-                  !plans.length &&
-                  s.expenses.length &&
-                  !s.entries.some((e) => e.state === 'pending')
-                "
-              >
-                暂无待处理事项
-              </p>
-            </div>
-            <div class="card">
-              <div class="row">
-                <h2>近期流水</h2>
-                <button @click="go(1, '资金流水')">
-                  全部 <ChevronRight />
-                </button>
-              </div>
-              <p v-if="!s.entries.length">登记付款后，可在这里查看最新记录。</p>
-              <button
-                class="line"
-                v-for="e in s.entries.slice(0, 5)"
-                @click="go(1, '资金流水')"
-              >
-                <span
-                  >{{ exp(e.expense)?.name
-                  }}<small
-                    >{{ e.day || e.cutoff }} · {{ state(e) }}</small
-                  ></span
-                >{{ kind(e) }} {{ fmt(e.amount) }}
-              </button>
-            </div>
           </section>
           <section class="card budget-content" v-if="page === 1">
             <div class="scroll">
@@ -1226,6 +1562,7 @@ const transaction = computed(() =>
               </button>
             </div>
             <FlowList
+              ref="flowPage"
               v-if="sub === '资金流水'"
               :key="s.projectId"
               :s="s"
@@ -1274,6 +1611,7 @@ const transaction = computed(() =>
             />
           </section>
           <Purchases
+            ref="purchasePage"
             v-if="page === 2"
             :key="s.projectId"
             :s="s"
@@ -1290,6 +1628,7 @@ const transaction = computed(() =>
             @refresh="load()"
           />
           <Construction
+            ref="sitePage"
             v-if="page === 3"
             :key="s.projectId + constructionTab"
             :readonly="role === 'viewer'"
@@ -1299,137 +1638,254 @@ const transaction = computed(() =>
             :initial-tab="constructionTab"
             :send="sendPurchase"
             :view-photo="viewConstructionPhoto"
+            :photo-url="constructionPhotoUrl"
             @editing="editing = $event"
             @refresh="load()"
           />
-          <template v-if="page === 4">
-            <div class="profile">
-              <section class="card">
-                <div class="row identity">
-                  <i><UserRound /></i>
-                  <div>
-                    <h2>
-                      {{
-                        nickname ||
-                        (personal
-                          ? "本地用户"
-                          : demoMode
-                            ? "体验用户"
-                            : identity.phone || "项目所有者")
-                      }}
-                    </h2>
-                    <small>{{
-                      personal
-                        ? "个人清单 · 此浏览器"
-                        : demoMode
-                          ? "公开演示 · 此浏览器"
-                          : roleName[role] + " · 服务端"
-                    }}</small>
-                  </div>
-                  <button
-                    aria-label="编辑昵称"
-                    @click="
-                      editingName = !editingName;
-                      nicknameInput = nickname;
-                    "
-                  >
-                    <Pencil />
-                  </button>
-                </div>
-                <form v-if="editingName" @submit.prevent="saveName">
-                  <label
-                    >此浏览器的昵称<input
-                      maxlength="24"
-                      v-model="nicknameInput"
-                      placeholder="留空恢复默认称呼"
-                  /></label>
-                  <div class="row">
-                    <button type="button" @click="editingName = false">
-                      取消</button
-                    ><button>保存昵称</button>
-                  </div>
-                </form>
-                <div class="current">
-                  <small>当前项目</small>
-                  <h2>{{ s.name }}</h2>
-                  <p>
-                    {{ s.spaces.length }} 个空间 ·
-                    <template v-if="!restricted"
-                      >{{ s.expenses.length }} 项费用 ·</template
-                    >
-                    {{
-                      work?.total
-                        ? work.completed + "/" + work.total + " 阶段完成"
-                        : "尚未安排施工"
-                    }}
-                  </p>
-                  <div class="bar" v-if="work?.total">
-                    <i
-                      :style="{
-                        width: (work.completed / work.total) * 100 + '%',
-                      }"
-                    ></i>
-                  </div>
-                  <div class="row">
-                    <button v-if="role === 'owner'" @click="open('项目设置')">
-                      <Settings2 />项目设置</button
-                    ><button @click="go(restricted ? 3 : 0)">
-                      {{ restricted ? "查看施工" : "查看总览" }}<ChevronRight />
-                    </button>
-                  </div>
-                </div>
-                <details>
-                  <summary>我的项目 · {{ projects.length }}</summary>
-                  <button
-                    v-for="p in projects"
-                    :key="p.id"
-                    class="line"
-                    :disabled="p.id === s.projectId"
-                    @click="load(p.id)"
-                  >
-                    {{ p.name
-                    }}<Check v-if="p.id === s.projectId" /><ChevronRight
-                      v-else
-                    />
-                  </button>
-                  <button @click="open('创建项目')"><Plus />创建项目</button>
-                </details>
-              </section>
-              <section
-                class="card"
-                v-if="role === 'owner' || role === 'manager'"
-              >
-                <h2><Folders />项目配置</h2>
-                <button class="line" @click="open('空间')">
-                  新增空间<span
-                    >{{ s.spaces.length }} 个空间 <ChevronRight
-                  /></span>
+          <div v-if="page === 4" class="profile">
+            <button
+              class="card profile-user"
+              aria-label="编辑昵称"
+              @click="
+                nicknameInput = nickname;
+                panel = '编辑昵称';
+              "
+            >
+              <i><UserRound /></i>
+              <span
+                ><strong>{{ headerName }}</strong>
+                <small v-if="!demoMode && nickname && maskedPhone">{{
+                  maskedPhone
+                }}</small>
+                <small>{{
+                  personal
+                    ? "个人清单 · 此浏览器"
+                    : demoMode
+                      ? "公开演示 · 此浏览器"
+                      : roleName[role]
+                }}</small>
+              </span>
+              <Pencil />
+            </button>
+            <section class="card profile-project">
+              <div class="row">
+                <h2>{{ s.name }}</h2>
+                <button @click="panel = '切换项目'">
+                  <ArrowLeftRight />切换项目
                 </button>
-                <button v-if="!restricted" class="line" @click="open('分类')">
-                  新增预算分类<span
-                    >{{ s.categories.length }} 个分类 <ChevronRight
-                  /></span>
-                </button>
-              </section>
-            </div>
-            <div class="profile">
-              <section v-if="legacySession" class="card" role="alert">
-                <h2>服务端需要更新</h2>
+              </div>
+              <div class="row">
                 <p>
-                  当前服务仍使用旧版账号。请在原终端按 Ctrl+C 停止服务，重新运行
-                  yarn start，再刷新页面并用手机号登录。
+                  {{ s.spaces.length }} 个空间 ·
+                  <template v-if="!restricted"
+                    >{{ s.expenses.length }} 项费用 ·
+                  </template>
+                  {{
+                    work?.total
+                      ? work.completed + "/" + work.total + " 阶段完成"
+                      : "尚未安排施工"
+                  }}
                 </p>
-                <button @click="reload">刷新页面</button>
-              </section>
+                <b v-if="work?.total"
+                  >{{ Math.round((work.completed / work.total) * 100) }}%</b
+                >
+              </div>
+              <div class="bar" v-if="work?.total">
+                <i
+                  :style="{ width: (work.completed / work.total) * 100 + '%' }"
+                ></i>
+              </div>
+              <div class="row">
+                <button v-if="role === 'owner'" @click="open('项目设置')">
+                  <Settings2 />项目设置
+                </button>
+                <button @click="go(restricted ? 3 : 0)">
+                  {{ restricted ? "查看施工" : "查看总览" }}<ChevronRight />
+                </button>
+              </div>
+            </section>
+            <section v-if="legacySession" class="card" role="alert">
+              <h2>服务端需要更新</h2>
+              <p>
+                当前服务仍使用旧版账号。请在原终端按 Ctrl+C 停止服务，重新运行
+                yarn start，再刷新页面并用手机号登录。
+              </p>
+              <button @click="reload">刷新页面</button>
+            </section>
+
+            <section
+              class="card profile-group"
+              v-if="role === 'owner' || role === 'manager'"
+            >
+              <h2>项目管理</h2>
+              <ProfileRow
+                :icon="House"
+                label="空间管理"
+                :hint="s.spaces.length + ' 个空间'"
+                @click="panel = '空间管理'"
+              />
+              <ProfileRow
+                v-if="!restricted"
+                :icon="Tags"
+                label="预算分类"
+                :hint="s.categories.length + ' 个分类'"
+                @click="panel = '预算分类'"
+              />
               <Members
-                v-else-if="!demoMode && s.permission?.role === 'owner'"
+                v-if="
+                  !legacySession && !demoMode && s.permission?.role === 'owner'
+                "
                 :key="s.projectId"
                 :id="s.projectId"
                 :revision="s.revision"
                 :api="api"
                 :refresh="load"
               />
-              <section class="card" v-if="identity.archive?.enabled">
+            </section>
+            <section
+              class="card profile-group"
+              v-if="role === 'owner' || identity.archive?.enabled"
+            >
+              <h2>数据管理</h2>
+              <ProfileRow
+                v-if="!legacySession && role === 'owner'"
+                :icon="FileSpreadsheet"
+                label="预算表导入导出"
+                hint="Excel"
+                @click="panel = '预算表导入导出'"
+              />
+              <ProfileRow
+                v-if="
+                  (!legacySession && role === 'owner') ||
+                  identity.archive?.enabled
+                "
+                :icon="DatabaseBackup"
+                label="备份与恢复"
+                @click="panel = '备份与恢复'"
+              >
+                <strong class="danger" v-if="identity.archive?.failed"
+                  >备份未完成</strong
+                >
+                <template v-else>{{
+                  demoMode
+                    ? "个人清单"
+                    : identity.single
+                      ? "SQLite"
+                      : "服务端管理"
+                }}</template>
+              </ProfileRow>
+              <ProfileRow
+                v-if="role === 'owner'"
+                :icon="History"
+                label="操作记录"
+                @click="panel = '操作记录'"
+              />
+            </section>
+            <section class="card profile-group profile-prefs">
+              <h2>偏好设置</h2>
+              <div>
+                <ProfileRow
+                  :icon="Palette"
+                  label="外观与显示"
+                  @click="panel = '外观与显示'"
+                >
+                  <i class="swatch" :style="{ background: 'var(--accent)' }"></i
+                  >{{ themes[theme].name }} · {{ modeName }}
+                </ProfileRow>
+                <button
+                  v-if="!restricted"
+                  class="profile-switch"
+                  role="switch"
+                  :aria-checked="hide"
+                  @click="
+                    hide = !hide;
+                    prefs();
+                  "
+                >
+                  <EyeOff />隐藏金额 <i></i>
+                </button>
+              </div>
+            </section>
+            <button
+              v-if="!demoMode"
+              class="card profile-logout"
+              :disabled="authBusy"
+              @click="logout"
+            >
+              <LogOut />退出登录
+            </button>
+            <ProfileDrawer
+              v-if="panel"
+              :title="panel"
+              :covered="!!mode"
+              :locked="dataPanel?.busy || busy"
+              @back="closePanel"
+            >
+              <div v-if="toast" class="toast" role="status">{{ toast }}</div>
+              <p v-if="err && !mode" class="warn" role="alert">
+                {{ err }}<button @click="load()">重新加载</button>
+              </p>
+              <form v-if="panel === '编辑昵称'" @submit.prevent="saveName">
+                <label
+                  >此浏览器的昵称<input
+                    maxlength="24"
+                    v-model="nicknameInput"
+                    placeholder="留空恢复默认称呼"
+                /></label>
+                <div class="row">
+                  <button type="button" @click="panel = ''">取消</button
+                  ><button>保存昵称</button>
+                </div>
+              </form>
+              <template v-if="panel === '切换项目'"
+                ><button
+                  v-for="p in projects"
+                  :key="p.id"
+                  class="line"
+                  :disabled="p.id === s.projectId"
+                  @click="load(p.id)"
+                >
+                  {{ p.name }}<Check v-if="p.id === s.projectId" /><ChevronRight
+                    v-else
+                  />
+                </button>
+                <button class="primary" @click="open('创建项目')">
+                  <Plus />创建项目
+                </button>
+              </template>
+              <template v-if="panel === '空间管理' || panel === '预算分类'">
+                <ul
+                  class="config-list"
+                  v-if="
+                    (panel === '空间管理' ? s.spaces : categoryPaths).length
+                  "
+                >
+                  <li
+                    v-for="item in panel === '空间管理'
+                      ? s.spaces
+                      : categoryPaths"
+                    :key="item.id"
+                  >
+                    <component :is="panel === '空间管理' ? House : Tags" />{{
+                      item.name
+                    }}
+                  </li>
+                </ul>
+                <p v-else>
+                  当前项目暂无{{ panel === "空间管理" ? "空间" : "预算分类" }}
+                </p>
+                <button
+                  class="primary"
+                  @click="open(panel === '空间管理' ? '空间' : '分类')"
+                >
+                  <Plus />{{
+                    panel === "空间管理" ? "新增空间" : "新增预算分类"
+                  }}
+                </button>
+              </template>
+              <section
+                v-if="panel === '备份与恢复' && identity.archive?.enabled"
+              >
                 <h2>自动备份</h2>
                 <p>
                   {{
@@ -1448,8 +1904,15 @@ const transaction = computed(() =>
                   }}</small
                 >
               </section>
+
               <DataPanel
-                v-if="!legacySession && role === 'owner'"
+                ref="dataPanel"
+                :backup-mode="panel === '备份与恢复'"
+                v-if="
+                  ['预算表导入导出', '备份与恢复'].includes(panel) &&
+                  !legacySession &&
+                  role === 'owner'
+                "
                 :single="!!identity.single"
                 :export-budget="
                   () => api('projects/' + s!.projectId + '/budget-export')
@@ -1462,230 +1925,241 @@ const transaction = computed(() =>
                 :backup-url="demoMode ? '' : apiUrl('backup')"
                 :create="createFromSheet"
                 @expired="
+                  panel = '';
                   csrf = '';
                   err = '登录已失效，请重新登录';
                 "
                 @remove="removePersonal"
                 @reset="resetDemo"
               />
-              <section class="card" v-if="role === 'owner'">
-                <details>
-                  <summary><History /> 操作记录</summary>
-                  <p v-if="!s.audit.length">暂无操作记录</p>
-                  <p v-for="a in s.audit">
-                    {{ new Date(a.at_utc).toLocaleString() }} ·
-                    {{ actionNames[a.action] || a.action }}
-                    {{ hide ? "" : a.reason
-                    }}<small
-                      v-if="
-                        !hide &&
-                        a.action === 'expenses' &&
-                        JSON.parse(a.before_json)
-                      "
-                      >确认额 {{ fmt(JSON.parse(a.before_json).confirmed) }} →
-                      {{ fmt(JSON.parse(a.after_json).confirmed) }}</small
-                    >
-                  </p>
-                </details>
-              </section>
-              <section class="card">
-                <h2><Palette />外观与显示</h2>
-                <div class="actions theme-options">
+
+              <template v-if="panel === '操作记录' && role === 'owner'"
+                ><p v-if="!s.audit.length">暂无操作记录</p>
+                <p class="record" v-for="a in s.audit" :key="a.seq">
+                  {{ new Date(a.at_utc).toLocaleString() }} ·
+                  {{ actionNames[a.action] || a.action }}
+                  {{ hide ? "" : a.reason
+                  }}<small
+                    v-if="
+                      !hide &&
+                      a.action === 'expenses' &&
+                      JSON.parse(a.before_json)
+                    "
+                    >确认额 {{ fmt(JSON.parse(a.before_json).confirmed) }} →
+                    {{ fmt(JSON.parse(a.after_json).confirmed) }}</small
+                  >
+                </p>
+              </template>
+              <template v-if="panel === '外观与显示'">
+                <b>主题颜色</b>
+                <div class="theme-options" role="group" aria-label="主题颜色">
                   <button
                     v-for="(c, i) in themes"
                     :key="c.id"
                     :aria-pressed="theme === i"
-                    :class="{ on: theme === i }"
+                    :style="{ '--sample': `var(--palette-${c.id})` }"
                     @click="
                       theme = i;
                       prefs();
                     "
                   >
-                    <i
-                      class="swatch"
-                      :style="{ background: `var(--palette-${c.id})` }"
-                    />{{ c.name }}
+                    <i class="swatch" />{{ c.name }}
+                    <Check v-if="theme === i" aria-hidden="true" />
                   </button>
                 </div>
-                <button
-                  class="line"
-                  @click="
-                    dark = !dark;
-                    prefs();
-                  "
-                >
-                  深色模式 <span>{{ dark ? "开" : "关" }}</span></button
-                ><button
-                  class="line"
-                  @click="
-                    hide = !hide;
-                    prefs();
-                  "
-                >
-                  隐藏金额 <span>{{ hide ? "开" : "关" }}</span>
-                </button>
-              </section>
-              <button
-                v-if="!demoMode"
-                class="exit card"
-                :disabled="authBusy"
-                @click="logout"
-              >
-                <LogOut />退出登录
-              </button>
-            </div></template
-          >
+                <b>外观模式</b>
+                <div class="mode-options" role="group" aria-label="外观模式">
+                  <button
+                    v-for="m in modes"
+                    :key="m.id"
+                    :aria-pressed="appearance === m.id"
+                    @click="
+                      appearance = m.id;
+                      prefs();
+                    "
+                  >
+                    <component :is="m.icon" aria-hidden="true" />{{ m.name }}
+                  </button>
+                </div>
+                <p v-if="preferenceError" role="alert">{{ preferenceError }}</p>
+              </template>
+            </ProfileDrawer>
+          </div>
         </div></template
       >
     </main>
-    <div v-if="mode && csrf" class="mask">
-      <form class="sheet" @submit.prevent="save">
-        <div class="row">
-          <h2>{{ mode }}</h2>
-          <button
-            type="button"
-            aria-label="取消"
-            :disabled="busy"
-            @click="
-              mode = '';
-              err = '';
-            "
-          >
-            <X />
-          </button>
-        </div>
-        <template v-if="mode.includes('费用') && !leaf.length"
-          ><p>记账前需要一个预算分类。</p>
-          <button type="button" @click="open('分类')">先建分类 <Plus /></button
-        ></template>
-        <template
-          v-else-if="
-            (transaction || mode === '付款计划') && !s?.expenses.length
-          "
-          ><button type="button" @click="open('新增费用')">
-            先添加费用 <Plus /></button
-        ></template>
-        <template v-else>
-          <label
-            v-if="
-              !transaction &&
-              !['付款计划', '关闭计划', '作废', '确认入账'].includes(mode)
-            "
-            >名称<input
-              v-model="f.name"
-              required
-              maxlength="100"
-              placeholder="填写名称"
-          /></label>
-          <label v-if="mode.includes('项目')"
-            >总预算（元）<input
-              inputmode="decimal"
-              placeholder="可暂不设置"
-              v-model="f.budget"
-          /></label>
-          <label v-if="mode === '分类'"
-            >上级分类<select v-model="f.parentId">
-              <option value="">一级分类</option>
-              <option v-for="x in s?.categories" :value="x.id">
-                {{ x.name }}
-              </option>
-            </select></label
-          >
-          <template v-if="mode.includes('费用')">
-            <label
-              >分类<select v-model="f.categoryId" required>
-                <option v-for="x in leaf" :value="x.id">{{ x.name }}</option>
-              </select></label
-            >
-            <label
-              >空间<select v-model="f.spaceId">
-                <option value="">全屋公共</option>
-                <option v-for="x in s?.spaces" :value="x.id">
-                  {{ x.name }}
-                </option>
-              </select></label
-            >
-            <label
-              v-for="(v, k) in {
-                plan: '计划预算',
-                estimate: '最新估算',
-                confirmed: '确认应付',
-              }"
-              >{{ v }}（元）<input
-                inputmode="decimal"
-                v-model="f[k]"
-                placeholder="未确定可留空" /></label
-          ></template>
-          <template v-if="transaction || mode === '付款计划'">
-            <label
-              >金额（元）<input
-                required
-                inputmode="decimal"
-                v-model="f.amount"
-                placeholder="0.00"
-            /></label>
-            <label
-              >费用项目<select
-                required
-                v-model="f.expenseId"
-                @change="f.originalId = ''"
-              >
-                <option v-for="x in s?.expenses" :value="x.id">
-                  {{ x.name }}
-                </option>
-              </select></label
-            >
-            <label v-if="mode === '退款'"
-              >原付款<select v-model="f.originalId" required>
-                <option value="">选择原付款</option>
-                <option v-for="e in originals" :value="e.id">
-                  {{ e.day || e.cutoff }} · {{ fmt(e.amount) }} ·
-                  {{ e.id.slice(0, 6) }}
-                </option>
-              </select></label
-            >
-            <label
-              >{{ mode === "期初" ? "期初截止日" : "日期"
-              }}<input type="date" required v-model="f.day"
-            /></label>
-            <template v-if="transaction"
-              ><label
-                ><input type="checkbox" v-model="pending" />
-                暂未到账，保存为待确认</label
-              ><label
-                >凭证（选填）<input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  @change="upload" /></label
-              ><input v-model="f.note" placeholder="备注（选填）" /></template
-          ></template>
-          <label
-            v-if="
-              transaction || ['修改费用', '作废', '确认入账'].includes(mode)
-            "
-            >原因<input
-              v-model="f.reason"
-              :placeholder="
-                ['修改费用', '作废'].includes(mode)
-                  ? '请填写原因'
-                  : '超付时必填'
+    <Teleport
+      v-if="mode && csrf"
+      to="#profile-overlay"
+      :disabled="!panel || page !== 4"
+    >
+      <div class="mask">
+        <form class="sheet" @submit.prevent="save">
+          <div class="row">
+            <h2>
+              {{
+                mode === "空间"
+                  ? "新增空间"
+                  : mode === "分类"
+                    ? "新增预算分类"
+                    : mode
+              }}
+            </h2>
+            <button
+              type="button"
+              aria-label="取消"
+              :disabled="busy"
+              @click="
+                mode = '';
+                err = '';
               "
-          /></label>
-          <p v-if="mode === '作废'">
-            将作废整批流水并重新计算余额，历史记录会保留。
-          </p>
-          <p v-if="err" class="warn">{{ err }}</p>
-          <button type="button" v-if="conflict" @click="load()">
-            刷新并保留输入
-          </button>
-          <button v-else class="primary" :disabled="busy || reading">
-            {{
-              busy ? "正在保存…" : mode === "确认入账" ? mode : "确认" + mode
-            }}
-          </button></template
-        >
-      </form>
-    </div>
-    <div class="toast" v-if="toast">{{ toast }}</div>
+            >
+              <X />
+            </button>
+          </div>
+          <template v-if="mode.includes('费用') && !leaf.length"
+            ><p>记账前需要一个预算分类。</p>
+            <button type="button" @click="open('分类')">
+              先建分类 <Plus /></button
+          ></template>
+          <template
+            v-else-if="
+              (transaction || mode === '付款计划') && !s?.expenses.length
+            "
+            ><button type="button" @click="open('新增费用')">
+              先添加费用 <Plus /></button
+          ></template>
+          <template v-else>
+            <label
+              v-if="
+                !transaction &&
+                !['付款计划', '关闭计划', '作废', '确认入账'].includes(mode)
+              "
+              >名称<input
+                v-model="f.name"
+                required
+                maxlength="100"
+                placeholder="填写名称"
+            /></label>
+            <label v-if="mode.includes('项目')"
+              >总预算（元）<input
+                inputmode="decimal"
+                placeholder="可暂不设置"
+                v-model="f.budget"
+            /></label>
+            <label v-if="mode === '分类'"
+              >上级分类<select v-model="f.parentId">
+                <option value="">一级分类</option>
+                <option v-for="x in s?.categories" :value="x.id">
+                  {{ x.name }}
+                </option>
+              </select></label
+            >
+            <template v-if="mode.includes('费用')">
+              <label
+                >分类<select v-model="f.categoryId" required>
+                  <option v-for="x in leaf" :value="x.id">{{ x.name }}</option>
+                </select></label
+              >
+              <label
+                >空间<select v-model="f.spaceId">
+                  <option value="">全屋公共</option>
+                  <option v-for="x in s?.spaces" :value="x.id">
+                    {{ x.name }}
+                  </option>
+                </select></label
+              >
+              <label
+                v-for="(v, k) in {
+                  plan: '计划预算',
+                  estimate: '最新估算',
+                  confirmed: '确认应付',
+                }"
+                >{{ v }}（元）<input
+                  inputmode="decimal"
+                  v-model="f[k]"
+                  placeholder="未确定可留空" /></label
+            ></template>
+            <template v-if="transaction || mode === '付款计划'">
+              <label
+                >金额（元）<input
+                  required
+                  inputmode="decimal"
+                  v-model="f.amount"
+                  placeholder="0.00"
+              /></label>
+              <label
+                >费用项目<select
+                  required
+                  v-model="f.expenseId"
+                  @change="f.originalId = ''"
+                >
+                  <option v-for="x in s?.expenses" :value="x.id">
+                    {{ x.name }}
+                  </option>
+                </select></label
+              >
+              <label v-if="mode === '退款'"
+                >原付款<select v-model="f.originalId" required>
+                  <option value="">选择原付款</option>
+                  <option v-for="e in originals" :value="e.id">
+                    {{ e.day || "截至 " + e.cutoff }} · {{ fmt(e.amount) }} ·
+                    {{ e.id.slice(0, 6) }}
+                  </option>
+                </select></label
+              >
+              <label
+                >{{ mode === openingMode ? "统计截止日" : "日期"
+                }}<input type="date" required v-model="f.day"
+              /></label>
+              <small v-if="mode === openingMode"
+                >不记得具体付款日期时，填写截至所选日期已付、尚未记账的金额。</small
+              >
+              <template v-if="transaction"
+                ><label
+                  ><input type="checkbox" v-model="pending" />
+                  暂未到账，保存为待确认</label
+                ><label
+                  >凭证（选填）<input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    @change="upload" /></label
+                ><input v-model="f.note" placeholder="备注（选填）" /></template
+            ></template>
+            <label
+              v-if="
+                transaction || ['修改费用', '作废', '确认入账'].includes(mode)
+              "
+              >原因<input
+                v-model="f.reason"
+                :placeholder="
+                  ['修改费用', '作废'].includes(mode)
+                    ? '请填写原因'
+                    : '超付时必填'
+                "
+            /></label>
+            <p v-if="mode === '作废'">
+              将作废整批流水并重新计算余额，历史记录会保留。
+            </p>
+            <p v-if="err" class="warn">{{ err }}</p>
+            <button type="button" v-if="conflict" @click="load()">
+              刷新并保留输入
+            </button>
+            <button v-else class="primary" :disabled="busy || reading">
+              {{
+                busy
+                  ? "正在保存…"
+                  : mode === "确认入账"
+                    ? mode
+                    : panel && ["分类", "空间"].includes(mode)
+                      ? "确认新增"
+                      : "确认" + mode
+              }}
+            </button></template
+          >
+        </form>
+      </div>
+    </Teleport>
+    <div class="toast" v-if="toast && !panel">{{ toast }}</div>
   </div>
 </template>

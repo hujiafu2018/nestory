@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { uuid } from "./uuid.mjs";
+import { computed, ref, nextTick } from "vue";
 import {
   Plus,
   ChevronRight,
   X,
   Camera,
   ClipboardCheck,
-  Hammer,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  Ellipsis,
+  Minus,
+  Pause,
+  SlidersHorizontal,
+  TriangleAlert,
 } from "lucide-vue-next";
 import {
   constructionSummary,
@@ -18,6 +26,18 @@ import {
   type Issue,
   type CheckItem,
 } from "../construction.mjs";
+import {
+  statuses,
+  closed,
+  today,
+  overdue,
+  dates,
+  groupStages,
+  stageActivity,
+  inspectionSummary,
+  latestDay,
+} from "./constructionView";
+const broken = ref(new Set<string>());
 const props = defineProps<{
   readonly?: boolean;
   c: ConstructionState;
@@ -30,18 +50,10 @@ const props = defineProps<{
     key: string,
     rev: number,
   ) => Promise<void>;
+  photoUrl: (id: string) => string | undefined;
   viewPhoto: (id: string) => void;
 }>();
 const emit = defineEmits<{ editing: [value: boolean]; refresh: [] }>();
-const statuses: Record<StageStatus, string> = {
-  planned: "待开始",
-  active: "进行中",
-  paused: "已暂停",
-  inspection: "待验收",
-  completed: "已完成",
-  cancelled: "已取消",
-  na: "不适用",
-};
 const labels = {
   draft: "待检查",
   partial: "待补验",
@@ -55,48 +67,225 @@ const resultLabels = {
   fail: "不通过",
   na: "不适用",
 };
-const tab = ref(props.initialTab || "阶段"),
-  selected = ref(""),
-  filter = ref(""),
-  spaceFilter = ref("");
+const tabs = ["阶段", "验收", "整改"];
+const tab = ref(props.initialTab || "阶段");
+const selected = ref("");
 const stage = computed(() =>
   props.c.stages.find((s) => s.id === selected.value),
 );
 const summary = computed(() => constructionSummary(props.c));
-const stages = computed(() =>
-  [...props.c.stages]
-    .sort((a, b) => a.order - b.order)
-    .filter(
+const activity = computed(() => stageActivity(props.c));
+const ordered = computed(() =>
+  [...props.c.stages].sort((a, b) => a.order - b.order),
+);
+const active = computed(() =>
+  ordered.value.filter((s) => s.status === "active"),
+);
+const filter = ref(""),
+  spaceFilter = ref(""),
+  ownerFilter = ref("");
+const filtered = computed(
+  () => !!(filter.value || spaceFilter.value || ownerFilter.value),
+);
+const owners = computed(() => [
+  ...new Set(ordered.value.map((s) => s.owner).filter(Boolean)),
+]);
+const groups = computed(() =>
+  groupStages(
+    ordered.value.filter(
       (s) =>
         (!filter.value || s.status === filter.value) &&
-        (!spaceFilter.value || s.space === spaceFilter.value),
+        (!spaceFilter.value || s.space === spaceFilter.value) &&
+        (!ownerFilter.value || s.owner === ownerFilter.value),
     ),
+    !filtered.value,
+  ),
 );
-const today = () => new Date().toLocaleDateString("sv-SE");
-const closed = (s: Stage) =>
-  ["completed", "cancelled", "na"].includes(s.status);
-const stageName = (id: string) =>
-  props.c.stages.find((s) => s.id === id)?.name || "阶段";
+// Only store expanded group IDs for this browser tab. Storage may be disabled.
+const groupKey = (id: string) => "nestory:construction:expanded:" + id;
+const expanded = ref(
+  new Set(
+    props.c.stages
+      .filter((s) => {
+        try {
+          return sessionStorage.getItem(groupKey(s.id)) === "1";
+        } catch {
+          return false;
+        }
+      })
+      .map((s) => s.id),
+  ),
+);
+function toggleGroup(id: string) {
+  if (!expanded.value.delete(id)) expanded.value.add(id);
+  try {
+    if (expanded.value.has(id)) sessionStorage.setItem(groupKey(id), "1");
+    else sessionStorage.removeItem(groupKey(id));
+  } catch {
+    /* Keep the current view usable without browser storage. */
+  }
+}
+const filtersPanel = ref<HTMLDialogElement>();
+function resetFilters() {
+  filter.value = spaceFilter.value = ownerFilter.value = "";
+}
 const spaceName = (id: string | null) =>
-  props.spaces.find((s) => s.id === id)?.name || "全屋 / 未指定";
+  props.spaces.find((s) => s.id === id)?.name;
+const getStage = (id: string) => props.c.stages.find((s) => s.id === id);
+const canEdit = (id: string) => {
+  const s = getStage(id);
+  return !!s && !closed(s) && !props.readonly;
+};
+const stageInfo = (s: Stage) =>
+  [
+    spaceName(s.space),
+    s.owner,
+    s.status === "completed" && s.actualEnd
+      ? dates(null, s.actualEnd, true)
+      : dates(s.start, s.end),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+const counts = computed(() =>
+  stage.value
+    ? activity.value.get(stage.value.id)!
+    : { pending: summary.value.inspections, issues: summary.value.issues },
+);
+const tasks = computed(() => [
+  {
+    label: "未完成验收",
+    value: summary.value.inspections,
+    tab: "验收",
+    filter: "pending",
+  },
+  {
+    label: "待整改",
+    value: props.c.issues.filter((i) => i.status === "open").length,
+    tab: "整改",
+    filter: "open",
+  },
+  {
+    label: "待复验",
+    value: props.c.issues.filter((i) => i.status === "review").length,
+    tab: "整改",
+    filter: "review",
+  },
+]);
+const recordFilter = ref(tab.value === "阶段" ? "" : "pending");
+const related = ref("");
+const statusOf = (i: Inspection) => inspectionStatus(props.c, i);
 const inspections = computed(() =>
   props.c.inspections
-    .filter((i) => !selected.value || i.stage === selected.value)
-    .slice()
-    .reverse(),
+    .filter(
+      (i) =>
+        (!selected.value || i.stage === selected.value) &&
+        (!recordFilter.value ||
+          (recordFilter.value === "pending") === (statusOf(i) !== "passed")),
+    )
+    .reverse()
+    .sort(
+      (a, b) =>
+        Number(statusOf(a) === "passed") - Number(statusOf(b) === "passed") ||
+        b.day.localeCompare(a.day),
+    ),
 );
 const issues = computed(() =>
   props.c.issues
-    .filter((i) => !selected.value || i.stage === selected.value)
-    .slice()
-    .reverse(),
+    .filter(
+      (i) =>
+        (!selected.value || i.stage === selected.value) &&
+        (!related.value || i.inspection === related.value) &&
+        (!recordFilter.value ||
+          (recordFilter.value === "pending"
+            ? i.status !== "closed"
+            : i.status === recordFilter.value)),
+    )
+    .reverse()
+    .sort(
+      (a, b) => Number(a.status === "closed") - Number(b.status === "closed"),
+    ),
 );
 const logs = computed(() =>
   props.c.logs
-    .filter((i) => i.stage === selected.value)
-    .slice()
-    .reverse(),
+    .filter((l) => l.stage === selected.value)
+    .reverse()
+    .sort((a, b) => b.day.localeCompare(a.day)),
 );
+const logsWithPhoto = computed(() =>
+  logs.value.map((l) => ({
+    ...l,
+    src: l.photo ? props.photoUrl(l.photo) : undefined,
+  })),
+);
+const filterChoices = computed(() =>
+  tab.value === "验收"
+    ? { "": "全部", pending: "未完成", passed: "已通过" }
+    : {
+        "": "全部",
+        pending: "未关闭",
+        open: "待整改",
+        review: "待复验",
+        closed: "已关闭",
+      },
+);
+const actionStage = ref("");
+const target = computed(() => getStage(actionStage.value));
+const menu = ref<HTMLDialogElement>();
+const menuId = ref("");
+const menuStage = computed(() => getStage(menuId.value));
+function more(s: Stage) {
+  menuId.value = s.id;
+  menu.value?.showModal();
+}
+const blockers = computed(() => {
+  const s = target.value;
+  if (!s) return [];
+  const a = activity.value.get(s.id)!;
+  return [
+    ...(s.required && !a.checks
+      ? [{ tab: "验收", text: "必验阶段尚未通过验收" }]
+      : []),
+    ...(a.pending ? [{ tab: "验收", text: a.pending + " 项验收未完成" }] : []),
+    ...(a.issues ? [{ tab: "整改", text: a.issues + " 项整改未关闭" }] : []),
+  ];
+});
+const toolbar = ref<HTMLElement>();
+let origin = { tab: "阶段", filter: "", related: "", scroll: 0 };
+function switchTab(t: string, filter = "", inspection = "") {
+  tab.value = t;
+  recordFilter.value = filter;
+  related.value = inspection;
+}
+async function jump(t: string, filter = "", inspection = "") {
+  switchTab(t, filter, inspection);
+  await nextTick();
+  toolbar.value?.scrollIntoView();
+}
+async function select(s: Stage, t = "阶段", filter = "") {
+  if (!selected.value)
+    origin = {
+      tab: tab.value,
+      filter: recordFilter.value,
+      related: related.value,
+      scroll: window.scrollY,
+    };
+  selected.value = s.id;
+  switchTab(t, filter);
+  await nextTick();
+  window.scrollTo(0, 0);
+}
+async function back() {
+  selected.value = "";
+  switchTab(origin.tab, origin.filter, origin.related);
+  await nextTick();
+  window.scrollTo(0, origin.scroll);
+}
+function resolveBlocker(t: string) {
+  const s = target.value;
+  if (!s) return;
+  close();
+  select(s, t, "pending");
+}
 const mode = ref(""),
   err = ref(""),
   busy = ref(false),
@@ -138,14 +327,16 @@ let last = "",
   rev = 0,
   photoRead = 0;
 const blankItem = (): CheckItem => ({
-  id: crypto.randomUUID(),
+  id: uuid(),
   name: "",
   basis: "",
   required: true,
   result: "pending",
   note: "",
 });
-function open(m: string, i?: Inspection | Issue) {
+function open(m: string, i?: Inspection | Issue, row = stage.value) {
+  menu.value?.close();
+  actionStage.value = i?.stage || row?.id || "";
   mode.value = m;
   err.value = "";
   conflict.value = false;
@@ -155,7 +346,7 @@ function open(m: string, i?: Inspection | Issue) {
   rev = props.revision;
   reading.value = false;
   ++photoRead;
-  const s = stage.value;
+  const s = target.value;
   f.value = {
     name: "",
     space: s?.space || "",
@@ -223,6 +414,7 @@ function upload(e: Event) {
   photo.value = "";
   err.value = "";
   const n = ++photoRead;
+  reading.value = false;
   if (!file) return;
   if (
     !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
@@ -246,7 +438,14 @@ function upload(e: Event) {
   r.readAsDataURL(file);
 }
 async function save(submit = false) {
-  if (busy.value || reading.value) return;
+  if (
+    busy.value ||
+    reading.value ||
+    (mode.value === "更新状态" &&
+      f.value.status === "completed" &&
+      blockers.value.length)
+  )
+    return;
   if (
     submit &&
     !window.confirm(
@@ -261,14 +460,14 @@ async function save(submit = false) {
   const body: Record<string, unknown> = {
     ...v,
     action,
-    stageId: mode.value === "新增阶段" ? null : selected.value || null,
+    stageId: mode.value === "新增阶段" ? null : actionStage.value || null,
     progress: v.progress === "" ? null : Number(v.progress),
     photo: photo.value || undefined,
   };
   const sig = JSON.stringify(body);
   if (sig !== last) {
     last = sig;
-    key = crypto.randomUUID();
+    key = uuid();
   }
   try {
     await props.send("construction", body, key, rev);
@@ -289,245 +488,560 @@ function useLatest() {
   conflict.value = false;
   err.value = "";
 }
-function select(s: Stage) {
-  selected.value = s.id;
-  tab.value = "阶段";
-}
-function list(t: string) {
-  selected.value = "";
-  tab.value = t;
-}
+const logPicker = ref<HTMLDialogElement>();
+const logChoices = computed(() =>
+  active.value.length ? active.value : ordered.value.filter((s) => !closed(s)),
+);
+defineExpose({
+  record() {
+    if (props.readonly) return;
+    const choices = logChoices.value;
+    if (choices.length === 1) open("施工日志", undefined, choices[0]);
+    else logPicker.value?.showModal();
+  },
+});
 </script>
-
 <template>
   <section class="card construction">
-    <div class="row construction-heading">
-      <div>
-        <h2>施工与验收</h2>
-        <small
-          >{{ summary.completed }} / {{ summary.total }} 个阶段已完成</small
-        >
-      </div>
-      <button v-if="!readonly && !selected" @click="open('新增阶段')">
-        <Plus />新增阶段
-      </button>
-    </div>
-    <div class="construction-summary">
-      <div>
-        <strong>{{
-          summary.progress === null ? "—" : summary.progress + "%"
-        }}</strong><small>总体进度</small>
-      </div>
-      <button @click="list('验收')">
-        <strong>{{ summary.inspections }}</strong><small
-          >未完成验收</small
-        ></button
-      ><button @click="list('整改')">
-        <strong>{{ summary.issues }}</strong><small>开放整改</small>
-      </button>
-    </div>
-    <div v-if="summary.progress !== null" class="bar">
-      <i :style="{ width: summary.progress + '%' }" />
-    </div>
-    <div v-if="stage" class="record">
-      <button @click="list('阶段')">‹ 返回阶段</button>
+    <template v-if="!stage">
       <div class="row">
-        <h2>{{ stage.name }}</h2>
-        <span class="construction-chip">{{ statuses[stage.status] }}</span>
-      </div>
-      <p>
-        {{ spaceName(stage.space) }} ·
-        {{ stage.required ? "必须验收" : "验收非必需" }} ·
-        {{ stage.progress === null ? "进度未填写" : stage.progress + "%" }}
-      </p>
-      <small
-        >计划：{{ stage.start || "待排期" }} —
-        {{ stage.end || "待排期" }}</small
-      >
-      <small
-        >实际：{{ stage.actualStart || "—" }} —
-        {{ stage.actualEnd || "—" }}</small
-      >
-      <p v-if="stage.owner">负责人：{{ stage.owner }}</p>
-      <p v-if="stage.note">{{ stage.note }}</p>
-      <div class="actions" v-if="!readonly">
-        <button v-if="!closed(stage)" @click="open('编辑阶段')">编辑阶段</button
-        ><button @click="open('更新状态')">
-          {{ closed(stage) ? "重新打开" : "更新状态" }}</button
-        ><button v-if="!closed(stage)" @click="open('施工日志')">
-          <Camera />记日志</button
-        ><button v-if="!closed(stage)" @click="open('验收记录')">
-          <ClipboardCheck />新建验收
+        <h2>施工进度</h2>
+        <button v-if="!readonly" @click="open('新增阶段')">
+          <Plus />新增阶段
         </button>
       </div>
-      <div class="scroll construction-tabs">
-        <button
-          v-for="t in ['阶段', '验收', '整改']"
-          :class="{ on: tab === t }"
-          @click="tab = t"
-        >
-          {{ t === "阶段" ? "施工日志" : t }}
-        </button>
-      </div>
-      <template v-if="tab === '阶段'"
-        ><p v-if="!logs.length">暂无施工日志，记录现场进度与问题。</p>
-        <article v-for="l in logs" :key="l.id" class="record">
-          <small
-            >{{ l.day }} · {{ spaceName(l.space) }} ·
-            {{ l.progress === null ? "进度未填写" : l.progress + "%" }}</small
+      <div class="overview">
+        <div class="progress-overview">
+          <div class="row">
+            <span
+              ><strong>{{ summary.completed }}</strong> /
+              {{ summary.total }} 个阶段已完成</span
+            >
+            <span
+              >总体进度
+              <b>{{
+                summary.progress === null
+                  ? summary.total
+                    ? "待补全"
+                    : "—"
+                  : summary.progress + "%"
+              }}</b></span
+            >
+          </div>
+          <div
+            v-if="summary.total"
+            class="meter"
+            role="progressbar"
+            aria-label="阶段完成比例"
+            :aria-valuenow="summary.completed"
+            :aria-valuemax="summary.total"
           >
-          <p class="construction-content">{{ l.content }}</p>
-          <button v-if="l.photo" @click="viewPhoto(l.photo)">
-            <Camera />现场照片
+            <i
+              :style="{
+                width: (summary.completed / summary.total) * 100 + '%',
+              }"
+            />
+          </div>
+          <div class="current" v-if="active.length">
+            进行中
+            <button v-for="s in active" :key="s.id" @click="select(s)">
+              {{ s.name }}<ChevronRight />
+            </button>
+          </div>
+        </div>
+        <div class="tasks">
+          <button
+            v-for="t in tasks"
+            :key="t.label"
+            @click="jump(t.tab, t.filter)"
+            :class="{
+              attention: t.value,
+              urgent: t.value && t.filter === 'open',
+            }"
+          >
+            <strong>{{ t.value }}</strong>{{ t.label }}
           </button>
-        </article></template
-      >
-    </div>
-    <template v-else
-      ><div class="scroll construction-tabs">
+        </div>
+      </div>
+    </template>
+    <template v-else>
+      <div class="row">
+        <button @click="back"><ChevronLeft />返回{{ origin.tab }}</button>
         <button
-          v-for="t in ['阶段', '验收', '整改']"
-          :class="{ on: tab === t }"
-          @click="list(t)"
+          v-if="!readonly && !closed(stage)"
+          aria-label="更多操作"
+          class="square"
+          @click="more(stage)"
         >
-          {{ t }}
+          <Ellipsis />
         </button>
       </div>
-      <template v-if="tab === '阶段'"
-        ><div class="construction-filters">
-          <select v-model="filter" aria-label="阶段状态">
-            <option value="">全部状态</option>
-            <option v-for="(label, k) in statuses" :value="k">
-              {{ label }}
-            </option></select
-          ><select v-model="spaceFilter" aria-label="施工空间">
-            <option value="">全部空间</option>
-            <option v-for="s in spaces" :value="s.id">{{ s.name }}</option>
-          </select>
-        </div>
-        <p v-if="!stages.length">
-          {{
-            c.stages.length
-              ? "没有符合条件的阶段"
-              : "暂无施工阶段，可按实际装修安排新增。"
-          }}
-        </p>
-        <button
-          v-for="s in stages"
-          :key="s.id"
-          class="construction-stage line"
-          @click="select(s)"
-        >
-          <span
-            class="construction-dot"
-            :class="{ complete: s.status === 'completed' }"
-            ><Hammer /></span
-          ><span class="stage-main"
-            ><b>{{ s.name }}</b
-            ><small
-              >{{ spaceName(s.space) }} · {{ statuses[s.status]
-              }}<span
-                v-if="s.end && s.end < today() && !closed(s)"
-                class="danger"
-              >
-                · 已逾期</span
-              ></small
-            ><small
-              >{{ s.start || "待排期" }} — {{ s.end || "待排期" }}</small
-            ></span
-          ><span
-            >{{ s.progress === null ? "—" : s.progress + "%" }} <ChevronRight
-          /></span>
-        </button>
-      </template>
-    </template>
-    <template v-if="tab === '验收'"
-      ><p v-if="!inspections.length">暂无验收记录。请从施工阶段新建验收。</p>
-      <article v-for="i in inspections" :key="i.id" class="record">
+      <div class="detail-head">
         <div class="row">
-          <b>{{ i.name }}</b><span class="construction-chip">{{
-            labels[inspectionStatus(c, i)]
+          <h2>{{ stage.name }}</h2>
+          <span class="tag" :class="stage.status">{{
+            statuses[stage.status]
           }}</span>
         </div>
-        <small>{{ stageName(i.stage) }} · {{ i.day }}</small>
-        <div v-for="x in i.items" :key="x.id" class="construction-check">
-          <span
-            >{{ x.name }}<small v-if="x.basis">依据：{{ x.basis }}</small
-            ><small v-if="x.note">{{ x.note }}</small></span
-          ><span :class="{ danger: x.result === 'fail' }">{{
-            resultLabels[x.result]
-          }}</span>
+        <div class="row">
+          <span>{{ stage.required ? "必须验收" : "验收非必需" }}</span>
+          <b>{{
+            stage.progress === null ? "进度待填写" : stage.progress + "%"
+          }}</b>
         </div>
+        <div v-if="stage.progress !== null" class="meter">
+          <i :style="{ width: stage.progress + '%' }" />
+        </div>
+        <div class="facts">
+          <span v-if="stage.start || stage.end"
+            >计划　{{ dates(stage.start, stage.end) }}
+            <b v-if="overdue(stage)" class="danger">已逾期</b></span
+          >
+          <span v-if="stage.actualStart || stage.actualEnd"
+            >实际　{{ dates(stage.actualStart, stage.actualEnd, true) }}</span
+          >
+          <span v-if="spaceName(stage.space)"
+            >空间　{{ spaceName(stage.space) }}</span
+          >
+          <span v-if="stage.owner">负责人　{{ stage.owner }}</span>
+        </div>
+        <p v-if="stage.note" class="construction-content">{{ stage.note }}</p>
+      </div>
+      <div v-if="!readonly" class="detail-actions">
+        <button v-if="!closed(stage)" @click="open('施工日志')">
+          <Camera />记日志
+        </button>
+        <button class="solid" @click="open('更新状态')">
+          {{ closed(stage) ? "重新打开" : "更新进度" }}
+        </button>
+      </div>
+    </template>
+    <div ref="toolbar" class="work-tools">
+      <div class="work-tabs">
+        <button
+          v-for="t in tabs"
+          :key="t"
+          :aria-pressed="tab === t"
+          @click="switchTab(t)"
+        >
+          {{
+            t === "阶段"
+              ? stage
+                ? "施工日志"
+                : "施工阶段"
+              : t === "验收"
+                ? "验收记录"
+                : "问题整改"
+          }}
+          <span v-if="t === '验收' && counts.pending">{{
+            counts.pending
+          }}</span>
+          <span v-if="t === '整改' && counts.issues">{{ counts.issues }}</span>
+        </button>
+      </div>
+      <div
+        v-if="tab === '阶段' && !stage && c.stages.length"
+        class="work-filters"
+      >
+        <button
+          v-for="(label, k) in {
+            '': '全部',
+            active: '进行中',
+            planned: '待开始',
+          }"
+          :key="k"
+          :class="{ on: filter === k }"
+          @click="filter = k"
+        >
+          {{ label }}
+        </button>
+        <button
+          class="filter-toggle"
+          :class="{
+            on:
+              spaceFilter ||
+              ownerFilter ||
+              !['', 'active', 'planned'].includes(filter),
+          }"
+          @click="filtersPanel?.showModal()"
+        >
+          <SlidersHorizontal />筛选
+        </button>
+      </div>
+      <div v-if="tab === '阶段' && !stage && filtered" class="filter-summary">
+        <span>{{
+          [statuses[filter as StageStatus], spaceName(spaceFilter), ownerFilter]
+            .filter(Boolean)
+            .join(" · ")
+        }}</span>
+        <button @click="resetFilters">重置</button>
+      </div>
+      <div v-if="tab !== '阶段'" class="work-filters">
+        <button
+          v-for="(label, k) in filterChoices"
+          :key="k"
+          :class="{ on: recordFilter === k }"
+          @click="recordFilter = String(k)"
+        >
+          {{ label }}
+        </button>
+      </div>
+      <div v-if="related" class="filter-summary">
+        <span>{{
+          c.inspections.find((i) => i.id === related)?.name
+        }}</span><button @click="related = ''">清除关联</button>
+      </div>
+    </div>
+    <template v-if="tab === '阶段' && !stage">
+      <p v-if="!groups.length" class="empty">
+        {{
+          c.stages.length
+            ? "没有符合条件的阶段"
+            : "暂无施工阶段，可按实际装修安排新增。"
+        }}
+      </p>
+      <div class="timeline">
+        <template v-for="group in groups" :key="group[0].id">
+          <div v-if="group.length > 1" class="step completed">
+            <span class="node"><Check /></span>
+            <button
+              class="group-toggle"
+              @click="toggleGroup(group[0].id)"
+              :aria-expanded="expanded.has(group[0].id)"
+            >
+              <span
+                ><b>已完成阶段（{{ group.length }}）</b
+                ><small v-if="!expanded.has(group[0].id)">{{
+                  group.map((s) => s.name).join("、")
+                }}</small></span
+              >
+              <ChevronDown :class="{ rotated: expanded.has(group[0].id) }" />
+            </button>
+          </div>
+          <template v-if="group.length === 1 || expanded.has(group[0].id)">
+            <div
+              v-for="s in group"
+              :key="s.id"
+              class="step"
+              :class="[s.status, { late: overdue(s) }]"
+            >
+              <span class="node">
+                <TriangleAlert v-if="overdue(s)" /><Check
+                  v-else-if="s.status === 'completed'"
+                /><Pause v-else-if="s.status === 'paused'" /><ClipboardCheck
+                  v-else-if="s.status === 'inspection'"
+                /><Minus v-else-if="closed(s)" />
+              </span>
+              <div class="stage-body">
+                <button class="construction-stage" @click="select(s)">
+                  <span class="stage-title"
+                    ><b>{{ s.name }}</b
+                    ><small v-if="stageInfo(s)">{{ stageInfo(s) }}</small></span
+                  >
+                  <span v-if="overdue(s)" class="danger">已逾期</span>
+                  <span class="tag" :class="s.status">{{
+                    statuses[s.status]
+                  }}</span>
+                  <b
+                    v-if="
+                      s.progress !== null &&
+                      !['cancelled', 'na'].includes(s.status)
+                    "
+                    class="percent"
+                    >{{ s.progress }}%</b
+                  >
+                  <ChevronRight />
+                </button>
+                <template v-if="s.status === 'active'">
+                  <div v-if="s.progress !== null" class="meter">
+                    <i :style="{ width: s.progress + '%' }" />
+                  </div>
+                  <small v-else-if="readonly">进度待填写</small>
+                  <div class="activity">
+                    <button @click="select(s)">
+                      日志 {{ activity.get(s.id)?.logs }}
+                    </button>
+                    <button @click="select(s, '验收')">
+                      验收 {{ activity.get(s.id)?.checks }}
+                    </button>
+                    <button
+                      @click="select(s, '整改', 'pending')"
+                      :class="{ danger: activity.get(s.id)?.issues }"
+                    >
+                      未结整改 {{ activity.get(s.id)?.issues }}
+                    </button>
+                  </div>
+                  <div v-if="!readonly" class="shortcuts">
+                    <button
+                      class="solid"
+                      @click="open('更新状态', undefined, s)"
+                    >
+                      {{ s.progress === null ? "填写进度" : "更新进度" }}
+                    </button>
+                    <button @click="open('施工日志', undefined, s)">
+                      <Camera />记日志
+                    </button>
+                    <button
+                      class="square"
+                      :aria-label="s.name + '更多操作'"
+                      @click="more(s)"
+                    >
+                      <Ellipsis />
+                    </button>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+        </template>
+      </div>
+    </template>
+    <template v-else-if="tab === '阶段'">
+      <p v-if="!logs.length" class="empty">
+        暂无施工日志，记录现场进度与问题。
+      </p>
+      <article class="entry" v-for="l in logsWithPhoto" :key="l.id">
+        <small>{{
+          [
+            l.day,
+            spaceName(l.space),
+            l.progress === null ? "" : l.progress + "%",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        }}</small>
+        <p class="construction-content">{{ l.content }}</p>
+        <button
+          v-if="l.photo"
+          @click="viewPhoto(l.photo)"
+          aria-label="查看现场照片"
+        >
+          <img
+            v-if="!broken.has(l.photo) && l.src"
+            class="thumb"
+            loading="lazy"
+            :src="l.src"
+            alt="现场照片"
+            @error="broken.add(l.photo)"
+          />
+          <template v-else>查看原图</template>
+        </button>
+      </article>
+    </template>
+    <template v-else-if="tab === '验收'">
+      <button
+        class="new-check"
+        v-if="stage && canEdit(stage.id)"
+        @click="open('验收记录')"
+      >
+        <Plus />新建验收
+      </button>
+      <p v-if="!inspections.length" class="empty">
+        {{
+          recordFilter
+            ? "没有符合条件的验收记录"
+            : stage
+              ? "暂无验收记录。"
+              : "暂无验收记录。请从施工阶段新建验收。"
+        }}
+      </p>
+      <article class="entry" v-for="i in inspections" :key="i.id">
+        <details>
+          <summary>
+            <span
+              ><b>{{ i.name }}</b
+              ><small
+                >{{ stage ? "" : getStage(i.stage)?.name + " · "
+                }}{{ i.day }}</small
+              ></span
+            >
+            <span class="tag" :class="statusOf(i)">{{
+              labels[statusOf(i)]
+            }}</span><ChevronDown />
+            <small class="break">{{ inspectionSummary(i) }}</small>
+          </summary>
+          <small v-if="i.owner">参与人　{{ i.owner }}</small>
+          <div v-for="x in i.items" :key="x.id" class="construction-check">
+            <span
+              >{{ x.name }}<small v-if="x.basis">依据　{{ x.basis }}</small
+              ><small v-if="x.note">{{ x.note }}</small></span
+            >
+            <span :class="{ danger: x.result === 'fail' }">{{
+              resultLabels[x.result]
+            }}</span>
+          </div>
+          <button v-if="i.photo" @click="viewPhoto(i.photo)">查看照片</button>
+        </details>
         <div class="actions">
-          <button v-if="i.photo" @click="viewPhoto(i.photo)">查看照片</button
-          ><button
-            v-if="
-              !readonly &&
-              !i.submitted &&
-              !closed(c.stages.find((s) => s.id === i.stage)!)
-            "
-            @click="
-              selected = i.stage;
-              open('验收记录', i);
-            "
+          <button v-if="!stage" @click="select(getStage(i.stage)!, '验收')">
+            查看阶段
+          </button>
+          <button
+            v-if="c.issues.some((x) => x.inspection === i.id)"
+            @click="jump('整改', '', i.id)"
+          >
+            查看整改
+          </button>
+          <button
+            v-if="!i.submitted && canEdit(i.stage)"
+            @click="open('验收记录', i)"
           >
             继续检查
           </button>
         </div>
-      </article></template
-    >
-    <template v-if="tab === '整改'"
-      ><p v-if="!issues.length">暂无整改任务。</p>
-      <article v-for="i in issues" :key="i.id" class="record">
-        <div class="row">
-          <b>{{ i.description }}</b><span class="construction-chip">{{
-            issueLabels[i.status]
-          }}</span>
-        </div>
-        <small
-          >{{ stageName(i.stage) }} ·
-          {{ i.inspection ? "验收问题" : "施工日志问题" }}</small
-        >
-        <div class="construction-check" v-for="h in i.history" :key="h.id">
-          <span
-            >{{
-              h.action === "rectify"
-                ? "整改"
-                : h.result === "pass"
-                  ? "复验通过"
-                  : "复验不通过"
-            }}
-            · {{ h.day }}<small>{{ h.note }}</small></span
-          ><button v-if="h.photo" @click="viewPhoto(h.photo)">照片</button>
-        </div>
-        <div
-          class="actions"
-          v-if="!readonly && !closed(c.stages.find((s) => s.id === i.stage)!)"
-        >
-          <button
-            v-if="i.status === 'open'"
-            @click="
-              selected = i.stage;
-              open('整改记录', i);
-            "
-          >
-            提交整改</button
-          ><button
-            v-if="i.status === 'review'"
-            @click="
-              selected = i.stage;
-              open('复验记录', i);
-            "
-          >
-            进行复验
+      </article>
+    </template>
+    <template v-else>
+      <p v-if="!issues.length" class="empty">
+        {{
+          recordFilter || related ? "没有符合条件的整改任务" : "暂无整改任务。"
+        }}
+      </p>
+      <article class="entry" v-for="i in issues" :key="i.id">
+        <details>
+          <summary>
+            <span
+              ><b>{{ i.description }}</b
+              ><small
+                >{{ stage ? "" : getStage(i.stage)?.name + " · "
+                }}{{ i.inspection ? "验收问题" : "施工日志问题" }}</small
+              ></span
+            >
+            <span class="tag" :class="i.status">{{
+              issueLabels[i.status]
+            }}</span><ChevronDown />
+            <small class="break" v-if="latestDay(i)"
+              >最近处理　{{ latestDay(i) }}</small
+            >
+          </summary>
+          <small v-if="!i.history.length">暂无处理记录</small>
+          <div class="construction-check" v-for="h in i.history" :key="h.id">
+            <span
+              >{{
+                h.action === "rectify"
+                  ? "整改"
+                  : h.result === "pass"
+                    ? "复验通过"
+                    : "复验不通过"
+              }}
+              · {{ h.day }}<small>{{ h.note }}</small></span
+            >
+            <button v-if="h.photo" @click="viewPhoto(h.photo)">照片</button>
+          </div>
+        </details>
+        <div class="actions">
+          <button v-if="!stage" @click="select(getStage(i.stage)!, '整改')">
+            查看阶段
           </button>
+          <template v-if="canEdit(i.stage)">
+            <button v-if="i.status === 'open'" @click="open('整改记录', i)">
+              提交整改
+            </button>
+            <button v-if="i.status === 'review'" @click="open('复验记录', i)">
+              进行复验
+            </button>
+          </template>
         </div>
-      </article></template
+      </article>
+    </template>
+    <dialog
+      ref="filtersPanel"
+      class="sheet"
+      aria-label="筛选阶段"
+      @click.self="filtersPanel?.close()"
     >
-    <div class="mask" v-if="mode">
+      <div class="row">
+        <h2>筛选阶段</h2>
+        <button aria-label="关闭筛选" @click="filtersPanel?.close()">
+          <X />
+        </button>
+      </div>
+      <label
+        >阶段状态<select v-model="filter">
+          <option value="">全部状态</option>
+          <option v-for="(label, k) in statuses" :key="k" :value="k">
+            {{ label }}
+          </option>
+        </select></label
+      >
+      <label
+        >施工空间<select v-model="spaceFilter">
+          <option value="">全部空间</option>
+          <option v-for="s in spaces" :key="s.id" :value="s.id">
+            {{ s.name }}
+          </option>
+        </select></label
+      >
+      <label
+        >负责人<select v-model="ownerFilter">
+          <option value="">全部负责人</option>
+          <option v-for="name in owners" :key="name">{{ name }}</option>
+        </select></label
+      >
+      <div class="row">
+        <button @click="resetFilters">重置</button
+        ><button class="solid" @click="filtersPanel?.close()">查看结果</button>
+      </div>
+    </dialog>
+    <dialog
+      ref="menu"
+      class="sheet more-sheet"
+      aria-label="更多操作"
+      @click.self="menu?.close()"
+    >
+      <template v-if="menuStage && canEdit(menuStage.id)">
+        <div class="row">
+          <h2>{{ menuStage.name }}</h2>
+          <button aria-label="关闭更多" @click="menu?.close()"><X /></button>
+        </div>
+        <button @click="open('编辑阶段', undefined, menuStage)">
+          编辑阶段
+        </button>
+        <button @click="open('验收记录', undefined, menuStage)">
+          新建验收
+        </button>
+      </template>
+    </dialog>
+    <dialog
+      ref="logPicker"
+      class="sheet more-sheet"
+      aria-label="选择施工阶段"
+      @click.self="logPicker?.close()"
+    >
+      <div class="row">
+        <h2>选择施工阶段</h2>
+        <button aria-label="关闭" @click="logPicker?.close()"><X /></button>
+      </div>
+      <button
+        v-for="row in logChoices"
+        :key="row.id"
+        class="line"
+        @click="
+          logPicker?.close();
+          open('施工日志', undefined, row);
+        "
+      >
+        {{ row.name }}<Camera />
+      </button>
+      <template v-if="!logChoices.length">
+        <p>暂无可记日志的阶段</p>
+        <button
+          @click="
+            logPicker?.close();
+            open('新增阶段');
+          "
+        >
+          <Plus />新增阶段
+        </button>
+      </template>
+    </dialog>
+    <div class="mask" v-if="mode" @keydown.esc="close">
       <form class="sheet construction-form" @submit.prevent="save()">
         <div class="row">
-          <h2>{{ mode }}</h2>
+          <h2>
+            {{ mode === "更新状态" ? "更新进度" : mode
+            }}<small v-if="target">{{ target.name }}</small>
+          </h2>
           <button
             type="button"
             aria-label="取消"
@@ -567,7 +1081,15 @@ function list(t: string) {
         <template v-else-if="mode === '更新状态'"
           ><label
             >阶段状态<select v-model="f.status">
-              <option v-for="(label, k) in statuses" :value="k">
+              <option
+                v-for="(label, k) in statuses"
+                :value="k"
+                :disabled="
+                  !!target &&
+                  closed(target) &&
+                  !['active', 'planned'].includes(k)
+                "
+              >
                 {{ label }}
               </option>
             </select></label
@@ -577,15 +1099,27 @@ function list(t: string) {
               min="0"
               max="100"
               v-model="f.progress"
-              placeholder="未确定可留空" /></label
-          ><label>实际开始<input type="date" v-model="f.actualStart" /></label
+              placeholder="未确定可留空"
+          /></label>
+          <div v-if="f.status === 'completed' && blockers.length" class="warn">
+            完成前请先处理
+            <button
+              v-for="b in blockers"
+              :key="b.tab"
+              type="button"
+              @click="resolveBlocker(b.tab)"
+            >
+              {{ b.text }}<ChevronRight />
+            </button>
+          </div>
+          <label>实际开始<input type="date" v-model="f.actualStart" /></label
           ><label v-if="f.status === 'completed'"
             >实际完成<input type="date" v-model="f.actualEnd" required /></label
           ><label
             >原因<input
               v-model="f.reason"
               :required="
-                (!!stage && closed(stage)) ||
+                (!!target && closed(target)) ||
                 ['cancelled', 'na'].includes(f.status)
               " /></label
         ></template>
@@ -681,7 +1215,16 @@ function list(t: string) {
           ><button type="button" @click="useLatest">已核对，继续编辑</button>
         </div>
         <template v-else
-          ><button class="primary" :disabled="busy || reading">
+          ><button
+            class="primary"
+            :disabled="
+              busy ||
+              reading ||
+              (mode === '更新状态' &&
+                f.status === 'completed' &&
+                !!blockers.length)
+            "
+          >
             {{
               busy ? "正在保存…" : mode === "验收记录" ? "保存草稿" : "保存"
             }}</button
@@ -698,3 +1241,5 @@ function list(t: string) {
     </div>
   </section>
 </template>
+
+<style scoped src="./construction.css"></style>

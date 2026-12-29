@@ -1,0 +1,112 @@
+/* Shared by filters, project navigation and form fields. */
+.shell select {
+  cursor: pointer;
+  text-overflow: ellipsis;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.shell select:disabled {
+  cursor: not-allowed;
+  opacity: .6;
+}
+.shell select:enabled:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.shell select:open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  outline: none;
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .shell select,
+  .shell select::picker(select) {
+    appearance: base-select;
+  }
+  .shell select {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .shell select::picker-icon {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: -3px 4px 0 2px;
+    border: solid var(--muted);
+    border-width: 0 1.7px 1.7px 0;
+    transform: rotate(45deg);
+    transition: transform 140ms ease;
+  }
+  .shell select:open::picker-icon {
+    border-color: var(--accent);
+    transform: translateY(3px) rotate(225deg);
+  }
+  .shell select::picker(select) {
+    box-sizing: border-box;
+    margin-block: 6px;
+    padding: 5px;
+    min-width: anchor-size(width);
+    width: max-content;
+    max-width: min(420px, 94vw);
+    max-height: min(340px, 46dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--control-border) transparent;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 8px 26px var(--float-shadow), 0 2px 6px var(--card-shadow);
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 14px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+    text-align: left;
+  }
+  .shell select option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 38px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .shell select option:enabled:hover {
+    background: color-mix(in srgb, var(--soft) 60%, var(--paper));
+  }
+  .shell select option:checked {
+    color: var(--accent);
+    background: var(--soft);
+    font-weight: 600;
+  }
+  .shell select option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .shell select option::checkmark {
+    content: "";
+    order: 1;
+    flex: none;
+    height: 11px;
+    width: 6px;
+    margin: -3px 4px 0 0;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  @media (pointer: coarse), (max-width: 800px) {
+    .shell select option {
+      min-height: 44px;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell select { transition: none; }
+  .shell select::picker-icon { transition: none; }
+}

@@ -1,5 +1,5 @@
 .expense-list {
-  --cols: minmax(130px, 1.5fr) repeat(4, minmax(0, 1fr)) 90px;
+  --cols: minmax(96px, 0.65fr) repeat(4, minmax(0, 1fr)) 90px;
   --end: 48px;
   font-variant-numeric: tabular-nums;
 }
@@ -117,9 +117,10 @@ select {
 }
 .columns {
   grid-template-columns: var(--cols) var(--end);
-  min-height: 38px;
-  color: var(--muted);
-  font-size: 13px;
+  min-height: 42px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
   background: var(--bg);
   border-radius: 8px;
 }
@@ -196,14 +197,25 @@ select {
   color: var(--muted);
   font-weight: 500;
 }
-.badge[data-state="已付清"] {
-  background: var(--success-bg);
-  color: var(--success);
+.badge[data-state="未定价"],
+.badge[data-state="待选购"] {
+  color: light-dark(#485568, #c5cfde);
+  background: light-dark(#edf0f4, #35404e);
 }
-.badge[data-state="部分支付"],
-.badge[data-state="未付款"] {
+.badge[data-state="未付款"],
+.badge[data-state="比价中"] {
   background: var(--warning-bg);
   color: var(--warning-badge);
+}
+.badge[data-state="部分支付"],
+.badge[data-state="已选定"] {
+  color: var(--info);
+  background: var(--info-bg);
+}
+.badge[data-state="已付清"],
+.badge[data-state="已完成"] {
+  color: var(--success);
+  background: var(--success-bg);
 }
 .badge[data-state="已超付"] {
   background: var(--danger-bg);
@@ -234,9 +246,6 @@ dialog {
 }
 dialog::backdrop {
   background: var(--backdrop);
-}
-:global(body:has(.expense-list dialog[open])) {
-  overflow: hidden;
 }
 .drawer {
   display: flex;

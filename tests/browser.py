@@ -63,7 +63,8 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   click('窗帘')
   for i in range(3):
    click('添加方案');fill(0,'方案'+str(i));fill(1,str(300+i));fill(2,'2');fill(3,'米')
-   p.locator('textarea').fill('质保=三年')
+   p.get_by_label('参数名称 1').fill('质保')
+   p.get_by_label('参数内容 1').fill('三年')
    if i==0:
     p.context.set_offline(True);p.locator('.sheet .primary').click();p.locator('.sheet .warn').wait_for()
     assert p.locator('.sheet input').first.input_value()=='方案0'

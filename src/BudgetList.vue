@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { useListChrome } from "./listChrome";
+import { displayDate, useListChrome } from "./listChrome";
+import { kind, state, flowAmount } from "./flowView";
 import {
   Search,
   SlidersHorizontal,
@@ -15,6 +16,7 @@ import {
 import {
   groups,
   categoryPaths,
+  categoryIds,
   filters,
   sorts,
   status,
@@ -104,20 +106,9 @@ const choices = computed(() =>
     (v, i) => (!props.hide || i === 0 || i === 4) && (i !== 4 || props.owner),
   ),
 );
-const includedCategories = computed(() => {
-  const ids = new Set([category.value]);
-  if (category.value) {
-    const children = new Map<string, string[]>();
-    for (const c of props.s.categories) {
-      const list = children.get(c.parent) || [];
-      list.push(c.id);
-      children.set(c.parent, list);
-    }
-    for (const id of ids)
-      for (const child of children.get(id) || []) ids.add(child);
-  }
-  return ids;
-});
+const includedCategories = computed(() =>
+  categoryIds(props.s.categories, category.value),
+);
 const base = computed(() =>
   props.s.expenses.filter((x) => {
     if (props.tab === "待付" && !x.due) return false;
@@ -233,11 +224,9 @@ const note = (raw: string) => {
     return "";
   }
 };
-const labels: Record<string, string> = {
-  payment: "付款",
-  opening: "期初",
-  refund: "退款",
-};
+const showHistoryStatus = computed(() =>
+  history.value.some((e) => e.state !== "posted"),
+);
 const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
 </script>
 <template>
@@ -440,22 +429,13 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
             <div v-if="current.over" class="row metric danger">
               已超付<b>{{ fmt(current.over) }}</b>
             </div>
-            <h2>付款与退款记录</h2>
+            <h2>资金流水记录</h2>
             <p v-if="!history.length">暂无资金流水</p>
             <div v-for="e in history" :key="e.id" class="record">
               <div class="row">
-                <b>{{ labels[e.kind] || e.kind }}</b>{{ fmt(e.amount) }}
+                <b>{{ kind(e) }}</b><strong>{{ flowAmount(e, fmt, hide) }}</strong>
               </div>
-              <small
-                >{{ e.day || e.cutoff }} ·
-                {{
-                  e.state === "posted"
-                    ? "已入账"
-                    : e.state === "pending"
-                      ? "待确认"
-                      : "已作废"
-                }}</small
-              >
+              <small>{{ displayDate(e.day || e.cutoff) }}<template v-if="showHistoryStatus"> · {{ state(e) }}</template></small>
               <p v-if="!hide && note(e.detail_json)">
                 {{ note(e.detail_json) }}
               </p>

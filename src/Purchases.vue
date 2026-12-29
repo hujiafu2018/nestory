@@ -1,6 +1,11 @@
 <script setup lang="ts">
+import { actions, labels, purchaseStage } from "../progress.mjs";
+import { displayDate } from "./listChrome";
+import { status as paymentStatus, type Expense } from "./budgetView";
+import { uuid } from "./uuid.mjs";
 import { computed, ref, watch } from "vue";
-import { Plus, ChevronRight, X, ShoppingBag, Check } from "lucide-vue-next";
+import { Plus, ChevronRight, X, Check } from "lucide-vue-next";
+import PurchaseList from "./PurchaseList.vue";
 type Base = { id: string; name: string };
 type Purchase = Base & {
   space: string;
@@ -8,6 +13,7 @@ type Purchase = Base & {
   reference: string;
   owned: string;
   selected: string;
+  progress?: string | null;
   reason: string;
   deadline: string;
 };
@@ -32,7 +38,8 @@ const props = defineProps<{
   s: {
     purchases: Purchase[];
     offers: Offer[];
-    expenses: (Base & { confirmed: number | null; net: number })[];
+    categories: (Base & { parent: string })[];
+    expenses: Expense[];
     spaces: Base[];
     revision: number;
   };
@@ -44,6 +51,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits(["budget", "refresh", "editing"]);
 const focus = ref(""),
+  category = ref(""),
   query = ref(""),
   space = ref(""),
   status = ref(""),
@@ -52,32 +60,78 @@ const focus = ref(""),
   busy = ref(false),
   chosen = ref<string[]>([]),
   f = ref<Record<string, string>>({});
+type ParameterRow = { id: number; name: string; value: string };
+const parameterRows = ref<ParameterRow[]>([]);
+let parameterId = 0;
+function addParameter() {
+  parameterRows.value.push({ id: ++parameterId, name: "", value: "" });
+}
+function removeParameter(id: number) {
+  parameterRows.value = parameterRows.value.filter((row) => row.id !== id);
+}
+function serializeParameters() {
+  const lines: string[] = [];
+  const names = new Set<string>();
+  for (const [i, row] of parameterRows.value.entries()) {
+    const name = row.name.trim(),
+      value = row.value.trim();
+    if (!name && !value) continue;
+    if (!name || !value)
+      throw new Error(`第 ${i + 1} 个参数请填写完整的名称和内容`);
+    if (name.includes("="))
+      throw new Error(`第 ${i + 1} 个参数名称不能包含等号`);
+    if (names.has(name)) throw new Error(`参数名称重复：${name}`);
+    names.add(name);
+    lines.push(name + "=" + value);
+  }
+  const params = lines.join("\n");
+  if (params.length > 2000) throw new Error("对比参数总长度不能超过 2000 字符");
+  return params;
+}
 const item = computed(() =>
   props.s.purchases.find((x) => x.id === focus.value),
 );
 const offers = (id: string) => props.s.offers.filter((o) => o.item === id);
 const current = computed(() => offers(focus.value));
 const selected = (x: Purchase) => offers(x.id).find((o) => o.id === x.selected);
-const stage = (x: Purchase) =>
-  x.selected ? "已选定" : offers(x.id).length ? "比价中" : "待选购";
+const stage = (x: Purchase) => purchaseStage(x, offers(x.id).length > 0);
 const room = (x: Purchase) =>
   props.s.spaces.find((y) => y.id === x.space)?.name || "全屋公共";
 const expense = (x: Purchase) =>
   props.s.expenses.find((y) => y.id === (x.owned || x.reference));
-const filtered = computed(() =>
-  props.s.purchases.filter(
-    (x) =>
-      (!space.value || (x.space || "-") === space.value) &&
-      (!status.value || stage(x) === status.value) &&
-      [
-        x.name,
-        x.spec,
-        ...offers(x.id).flatMap((o) => [o.name, o.brand, o.vendor]),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.value.trim().toLowerCase()),
-  ),
+function payment(x: Purchase) {
+  const e = expense(x);
+  return !e ? "未关联" : props.hide ? "••••" : paymentStatus(e);
+}
+const rows = computed(() =>
+  props.s.purchases
+    .filter(
+      (x) =>
+        (!space.value || (x.space || "-") === space.value) &&
+        [
+          x.name,
+          x.spec,
+          ...offers(x.id).flatMap((o) => [o.name, o.brand, o.vendor]),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.value.trim().toLowerCase()),
+    )
+    .map((x) => {
+      const offer = selected(x);
+      return {
+        id: x.id,
+        name: x.name,
+        category: expense(x)?.category,
+        room: room(x),
+        deadline: x.deadline,
+        count: offers(x.id).length,
+        state: stage(x),
+        payment: payment(x),
+        offer: offer?.name,
+        amount: props.fmt(offer?.total ?? null),
+      };
+    }),
 );
 const visible = computed(() =>
   current.value.filter((o) => chosen.value.includes(o.id)),
@@ -124,6 +178,11 @@ let revision = 0,
   last = "",
   key = "";
 watch(mode, (m) => emit("editing", !!m));
+function advance(to: string) {
+  open("更新采购进度");
+  f.value.to = to;
+  f.value.offer = item.value!.selected;
+}
 function open(m: string, o?: Offer) {
   if (props.hide) {
     err.value = "请先关闭金额隐藏";
@@ -133,6 +192,8 @@ function open(m: string, o?: Offer) {
   mode.value = m;
   revision = props.s.revision;
   last = "";
+  parameterRows.value = [];
+  if (m === "添加方案") addParameter();
   const x = item.value;
   f.value = {
     name: "",
@@ -173,9 +234,12 @@ async function submit() {
       deadline: v.deadline,
       reference: v.reference,
     };
-    if (m === "添加方案") {
+    if (m === "更新采购进度") {
+      path += "/progress";
+      body = { to: v.to, offer: v.offer, reason: "采购进度：" + labels[v.to] };
+    } else if (m === "添加方案") {
       path += "/offers";
-      body = { ...v };
+      body = { ...v, params: serializeParameters() };
       if (v.mode === "direct") body.total = props.cents(v.total);
       else for (const k of Object.keys(fees)) body[k] = props.cents(v[k]);
     } else if (m === "选定方案" || m === "确认费用") {
@@ -189,7 +253,7 @@ async function submit() {
     }
     const sig = path + JSON.stringify(body);
     if (sig !== last) {
-      key = crypto.randomUUID();
+      key = uuid();
       last = sig;
     }
     const old = current.value.length;
@@ -197,7 +261,7 @@ async function submit() {
     if (m === "添加方案" && current.value.length > old)
       chosen.value = [...chosen.value.slice(-3), current.value[old].id];
     if (m === "新增采购") {
-      query.value = space.value = status.value = "";
+      category.value = query.value = space.value = status.value = "";
     }
     mode.value = "";
   } catch (e) {
@@ -207,71 +271,33 @@ async function submit() {
     busy.value = false;
   }
 }
+defineExpose({
+  filterStage(value: string) {
+    status.value = value;
+  },
+  addPurchase() {
+    open("新增采购");
+  },
+  show,
+});
 </script>
 <template>
   <section class="buy">
     <p class="warn" v-if="err && !mode">{{ err }}</p>
-    <template v-if="!item">
-      <div class="card">
-        <div class="row">
-          <h2>采购清单 · {{ filtered.length }}</h2>
-          <button class="on" @click="open('新增采购')"><Plus />新增采购</button>
-        </div>
-        <input
-          type="search"
-          v-model="query"
-          placeholder="搜索商品、品牌或商家"
-        />
-        <div class="row">
-          <select v-model="space" aria-label="空间筛选">
-            <option value="">全部空间</option>
-            <option value="-">全屋公共</option>
-            <option v-for="x in s.spaces" :value="x.id">{{ x.name }}</option>
-          </select>
-          <select v-model="status" aria-label="状态筛选">
-            <option value="">全部状态</option>
-            <option v-for="v in ['待选购', '比价中', '已选定']">{{ v }}</option>
-          </select>
-        </div>
-      </div>
-      <div v-if="!filtered.length" class="card empty">
-        <ShoppingBag />
-        <h2>
-          {{ s.purchases.length ? "没有符合条件的采购项" : "准备买些什么？" }}
-        </h2>
-        <p>
-          {{
-            s.purchases.length
-              ? "试试更换筛选条件"
-              : "先记下商品，再比较不同商家的报价。"
-          }}
-        </p>
-      </div>
-      <div class="tiles">
-        <button
-          class="card tile"
-          v-for="x in filtered"
-          :key="x.id"
-          @click="show(x.id)"
-        >
-          <div class="row">
-            <h2>{{ x.name }}</h2>
-            <span>{{ stage(x) }}</span>
-          </div>
-          <p>
-            {{ room(x) }} · {{ offers(x.id).length }} 个方案
-            {{ x.deadline ? " · 最晚下单 " + x.deadline : "" }}
-          </p>
-          <div class="row">
-            <b
-              >{{ selected(x)?.name || "查看详情" }}
-              {{ selected(x) ? fmt(selected(x)!.total) : "" }}</b
-            ><ChevronRight />
-          </div>
-        </button>
-      </div>
-    </template>
-    <template v-else>
+    <PurchaseList
+      v-show="!item"
+      v-model:category="category"
+      :categories="s.categories"
+      v-model:query="query"
+      v-model:space="space"
+      v-model:status="status"
+      :rows="rows"
+      :spaces="s.spaces"
+      :has-items="!!s.purchases.length"
+      @add="open('新增采购')"
+      @show="show"
+    />
+    <template v-if="item">
       <div class="card">
         <div class="row">
           <button @click="show('')">‹ 返回清单</button
@@ -280,8 +306,18 @@ async function submit() {
         <h2>{{ item.name }} · {{ stage(item) }}</h2>
         <p>
           {{ room(item) }} {{ item.spec }}
-          {{ item.deadline ? " · 最晚下单 " + item.deadline : "" }}
+          {{ item.deadline ? " · 最晚下单 " + displayDate(item.deadline) : "" }}
         </p>
+        <div v-if="item.selected" class="actions progress-actions">
+          <button
+            v-for="action in actions(item)"
+            :key="action.to"
+            :class="{ on: !action.undo }"
+            @click="advance(action.to)"
+          >
+            {{ action.title }}
+          </button>
+        </div>
         <div v-if="selected(item)" class="decision">
           <div class="row">
             <strong>已选 · {{ selected(item)!.name }}</strong
@@ -289,7 +325,7 @@ async function submit() {
           </div>
           <p v-if="!hide">{{ item.reason }}</p>
           <p v-if="expense(item)">
-            关联费用 · {{ expense(item)!.name }}　确认额
+            关联费用 · {{ expense(item)!.name }}（{{ payment(item) }}）　确认额
             {{ fmt(expense(item)!.confirmed) }}　净已付（整项）
             {{ fmt(expense(item)!.net) }}
           </p>
@@ -346,8 +382,7 @@ async function submit() {
                 <tr>
                   <th>含费总价</th>
                   <td v-for="o in visible">
-                    <b>{{ fmt(o.total) }}</b
-                    ><small>{{
+                    <b>{{ fmt(o.total) }}</b><small>{{
                       o.mode === "direct" ? "商家报价" : "分项合计"
                     }}</small>
                   </td>
@@ -376,7 +411,7 @@ async function submit() {
                 </tr>
                 <tr>
                   <th>采价日期</th>
-                  <td v-for="o in visible">{{ o.day }}</td>
+                  <td v-for="o in visible">{{ displayDate(o.day) }}</td>
                 </tr>
                 <tr>
                   <th>备注</th>
@@ -403,17 +438,20 @@ async function submit() {
                   <th>决策</th>
                   <td v-for="o in visible">
                     <button
-                      v-if="item.selected !== o.id"
+                      v-if="item.selected !== o.id && !item.progress"
                       class="on"
                       @click="open('选定方案', o)"
                     >
                       选定方案</button
-                    ><Check v-else />
+                    ><Check v-else-if="item.selected === o.id" /><span v-else
+                      >—</span
+                    >
                   </td>
                 </tr>
               </tbody>
-            </table></div
-        ></template>
+            </table>
+          </div></template
+        >
       </div>
     </template>
     <div v-if="mode" class="mask">
@@ -432,7 +470,12 @@ async function submit() {
             <X />
           </button>
         </div>
-        <template v-if="mode.includes('采购')">
+        <template v-if="mode === '更新采购进度' && item">
+          <h2>{{ item.name }} · {{ selected(item)?.name }}</h2>
+          <p>{{ stage(item) }} → {{ labels[f.to] }}</p>
+          <p>仅记录采购进度，不会向商家下单或变更预算、付款及施工记录。</p>
+        </template>
+        <template v-else-if="mode.includes('采购')">
           <label
             >采购名称<input required v-model="f.name" maxlength="100"
           /></label>
@@ -493,16 +536,46 @@ async function submit() {
             <label>品牌<input v-model="f.brand" /></label
             ><label>商家<input v-model="f.vendor" /></label>
           </div>
-          <label
-            >对比参数（同名参数自动对齐）<textarea
-              rows="3"
-              v-model="f.params"
-              placeholder="每行一个，例如 质保=3 年"
-            ></textarea>
-          </label>
+          <fieldset class="parameter-editor" :disabled="busy">
+            <legend>对比参数（选填）</legend>
+            <p class="parameter-hint">例如材质 / 实木，同名参数自动对齐。</p>
+            <div
+              v-for="(row, i) in parameterRows"
+              :key="row.id"
+              class="parameter-row"
+            >
+              <input
+                v-model="row.name"
+                :aria-label="'参数名称 ' + (i + 1)"
+                placeholder="参数名称"
+              />
+              <input
+                v-model="row.value"
+                :aria-label="'参数内容 ' + (i + 1)"
+                placeholder="参数内容"
+              />
+              <button
+                type="button"
+                :aria-label="'删除参数 ' + (i + 1)"
+                @click="removeParameter(row.id)"
+              >
+                <X />
+              </button>
+            </div>
+            <button type="button" class="add-parameter" @click="addParameter">
+              <Plus /> 添加参数
+            </button>
+          </fieldset>
           <label>商品链接<input type="url" v-model="f.link" /></label
           ><label>采价日期<input type="date" required v-model="f.day" /></label>
-          <label>优缺点与承诺<input v-model="f.note" /></label>
+          <label
+            >优缺点与考量<textarea
+              rows="2"
+              v-model="f.note"
+              maxlength="500"
+              placeholder="自由记录优缺点、商家承诺或其他考量（选填）"
+            ></textarea>
+          </label>
         </template>
         <template v-else-if="item && target">
           <h2>{{ target.name }} · {{ fmt(target.total) }}</h2>
@@ -549,7 +622,15 @@ async function submit() {
           退出并刷新，重新核对
         </button>
         <button v-else class="primary" :disabled="busy">
-          {{ busy ? "保存中…" : mode === "确认费用" ? "写入预算" : "保存" }}
+          {{
+            busy
+              ? "保存中…"
+              : mode === "更新采购进度"
+                ? "确认更新"
+                : mode === "确认费用"
+                  ? "写入预算"
+                  : "保存"
+          }}
         </button>
       </form>
     </div>
@@ -560,39 +641,16 @@ async function submit() {
   grid-column: 1/-1;
   overflow-wrap: anywhere;
 }
-.buy input[type="search"] {
-  margin: 14px 0;
+.progress-actions {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
 }
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
-  gap: 14px;
-}
-.tile {
-  display: block;
-  text-align: left;
-  color: var(--ink);
-  margin: 0;
-}
-.tile span,
 .decision {
   padding: 6px 12px;
   border-radius: 14px;
   background: var(--soft);
   color: var(--accent);
-}
-.tile span {
-  flex: none;
-}
-.empty {
-  text-align: center;
-  padding: 55px 0;
-}
-.empty svg {
-  width: 44px;
-  height: 44px;
-  color: var(--accent);
-  margin: 12px;
 }
 .matrix {
   overflow: auto;
@@ -636,6 +694,39 @@ textarea {
   border: 1px solid var(--border);
   padding: 10px;
   border-radius: 12px;
+}
+.parameter-editor {
+  min-width: 0;
+  padding: 0;
+  margin: 12px 0;
+  border: 0;
+}
+.parameter-editor legend {
+  padding: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.parameter-hint {
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+.parameter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 36px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.parameter-row input {
+  margin: 0;
+  padding-inline: 8px;
+}
+.parameter-row button {
+  color: var(--muted);
+}
+.add-parameter {
+  gap: 6px;
+  justify-content: flex-start;
 }
 .sheet .row label {
   min-width: 0;

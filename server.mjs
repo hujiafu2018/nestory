@@ -7,10 +7,14 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { ledger, check } from "./ledger.mjs";
+import { lanConfig } from "./lan.mjs";
 const token = () => randomBytes(32).toString("hex");
 const port = Number(process.env.PORT || 4173);
 const loopback = "http://127.0.0.1:" + port;
-const origin = process.env.NESTORY_ORIGIN || loopback;
+const lan = process.argv.includes("--lan")
+  ? lanConfig(port, process.env)
+  : null;
+const origin = lan?.origin || process.env.NESTORY_ORIGIN || loopback;
 const secure = origin.startsWith("https://");
 const localRegistration =
   origin === loopback && process.env.NODE_ENV !== "production";
@@ -46,6 +50,12 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(o));
   };
   try {
+    if (lan)
+      check(
+        lan.allows(req.headers.host, req.socket.remoteAddress),
+        "仅限指定局域网访问",
+        403,
+      );
     if (localRegistration)
       check(req.headers.host === "127.0.0.1:" + port, "仅限本机开发", 403);
     const url = req.url.split("?")[0];
@@ -203,4 +213,10 @@ createServer(async (req, res) => {
       message: e.status ? e.message : "操作失败，请检查数据后重试",
     });
   }
-}).listen(port, "127.0.0.1", () => console.log("Nestory · " + origin));
+}).listen(port, lan?.address || "127.0.0.1", () => {
+  console.log("Nestory · " + origin);
+  if (lan)
+    console.log(
+      "LAN mode: trusted private network only. Use the URL above on both devices. HTTP is not encrypted.",
+    );
+});

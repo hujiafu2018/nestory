@@ -7,6 +7,9 @@ import {
   watch,
 } from "vue";
 
+export const displayDate = (value: string | null | undefined) =>
+  value ? value.replace(/-/g, ".") : "—";
+
 // Shared sticky toolbar and detail/menu behaviour for budget and ledger lists.
 export function useListChrome<T extends { id: string }>(
   find: (id: string) => T | undefined,

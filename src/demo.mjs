@@ -1,3 +1,4 @@
+import { transition } from "../progress.mjs";
 import { budgetRows } from "../budget-import.mjs";
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
 import { emptyConstruction, changeConstruction } from "../construction.mjs";
@@ -208,6 +209,11 @@ const text = (value = "", limit = 500) => {
 };
 function writePurchase(p, id, op, b, reason, rid) {
   const item = id ? find(p.purchases, id) : null;
+  if (op === "progress") {
+    const progress = transition(item, b, require);
+    item.progress = progress;
+    return;
+  }
   if (!op) {
     const reference = b.reference ? find(p.expenses, b.reference).id : null;
     require(!reference ||
@@ -295,6 +301,7 @@ function writePurchase(p, id, op, b, reason, rid) {
   require(selected.item === id, "方案不属于该采购项");
   require(reason, "请填写原因");
   if (op === "select") {
+    require(!item.progress, "请先撤回至已选定再更换方案");
     item.selected = selected.id;
     item.reason = reason;
     return null;
@@ -417,7 +424,7 @@ export function importOpening(storage, raw) {
   const input = JSON.parse(raw);
   require(input.format === "nestory-opening-v1" && Array.isArray(input.items) &&
     input.items.length && input.items.length <= 500 && Array.isArray(input.stages) &&
-    input.stages.length <= 100 && Array.isArray(input.spaces), "请选择 Nestory 期初清单");
+    input.stages.length <= 100 && Array.isArray(input.spaces), "请选择 Nestory 个人清单");
   const p = project(uid(), name(input.name), money(input.budget));
   const day = date(input.day);
   p.spaces = input.spaces.map(s => ({ id: uid(), name: name(s) }));
@@ -447,7 +454,7 @@ export function importOpening(storage, raw) {
       require(typeof item.selected === "boolean");
       if (item.selected) {
         t.selected = uid();
-        t.reason = "期初清单已选定";
+        t.reason = "个人清单已选定";
         p.offers.push(offer(t.selected, t.id, e.name, optional(item.total), {
           day, note: text(item.note),
         }));
@@ -647,6 +654,7 @@ export function createDemoApi(storage, personal = false) {
             ? copy(find(p.expenses, find(p.purchases, id).owned))
             : null;
         writePurchase(p, id, op, b, reason, rid);
+        if (op === "progress") after = copy(find(p.purchases, id));
         if (op === "apply") {
           auditAction = "expenses";
           auditId = find(p.purchases, id).owned;
