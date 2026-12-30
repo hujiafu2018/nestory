@@ -419,7 +419,52 @@ async function main() {
       await delay(80);
       assert.ok(await ev(`[...document.querySelectorAll('.parameter-row')].every(r=>r.scrollWidth<=r.clientWidth)`));
     }
+    if (!pages) {
+      // One conflict, then a successful write followed by an unavailable read.
+      await ev(`(() => {
+        const request = window.fetch;
+        let conflict = true, failRead = false;
+        window.offerWrites = 0;
+        window.fetch = async (url, init) => {
+          if (String(url).endsWith('/offers') && init?.method === 'POST') {
+            if (conflict) {
+              conflict = false;
+              const other = await request(String(url).split('/purchases/')[0] + '/spaces', {
+                ...init, headers:{...init.headers, 'Idempotency-Key': crypto.randomUUID()},
+                body: JSON.stringify({name:'并发新增空间'})
+              });
+              if (!other.ok) throw Error('fixture write failed');
+              const stale = await request(url, init);
+              window.conflictStatus = stale.status;
+              return stale;
+            }
+            window.offerWrites++;
+            const response = await request(url, init);
+            failRead = response.ok && window.offerWrites === 1;
+            return response;
+          }
+          if (failRead && init?.method === 'GET') {
+            failRead = false;
+            throw new TypeError('offline');
+          }
+          return request(url, init);
+        };
+      })()`);
+      await click("保存");
+      await until(() => has("刷新并保留输入"));
+      assert.equal(await ev("window.conflictStatus"), 412);
+      await click("刷新并保留输入");
+      await until(() => has("原输入已保留"));
+      assert.equal(await ev(`document.querySelector('[aria-label="参数内容 2"]').value`), "A=B");
+      assert.ok(await ev("[...document.querySelectorAll('.sheet input')].some(e=>e.value==='500')"));
+    }
     await ev("document.querySelector('.sheet .primary').click();document.querySelector('.sheet .primary').click()");
+    if (!pages) {
+      await until(() => has("无需再次提交"));
+      await click("重新加载");
+      await until(() => has("按米收费，可选款式多"));
+      assert.equal(await ev("window.offerWrites"), 1);
+    }
     await saved();
     await until(() => has("按米收费，可选款式多"));
     assert.ok(await has("A=B"));

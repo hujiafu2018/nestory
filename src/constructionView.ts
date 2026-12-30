@@ -1,3 +1,4 @@
+import { today } from "./businessDate.mjs";
 import type {
   Stage,
   StageStatus,
@@ -18,7 +19,7 @@ export const statuses: Record<StageStatus, string> = {
 };
 export const closed = (s: Stage) =>
   ["completed", "cancelled", "na"].includes(s.status);
-export const today = () => new Date().toLocaleDateString("sv-SE");
+export { today };
 export const overdue = (s: Stage) => !!s.end && s.end < today() && !closed(s);
 export function shortDate(value: string, year = false) {
   const [y, m, d] = value.split("-");

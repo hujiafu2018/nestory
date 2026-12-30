@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { today } from "./businessDate.mjs";
 import { nextTick } from "vue";
 import { purchaseStage, stages as purchaseStages } from "../progress.mjs";
 import { uuid } from "./uuid.mjs";
@@ -445,12 +446,20 @@ function goConstruction(tab = "阶段") {
   constructionTab.value = tab;
   go(3);
 }
-const today = () => new Date().toLocaleDateString("sv-SE");
+
 let seq = 0,
   lastPayload = "",
   timer = 0;
 const editing = ref(false);
 const initializing = ref(true);
+const pendingRefresh = ref<string>();
+async function refreshSaved(id?: string) {
+  pendingRefresh.value = id;
+  if (await load(id)) return true;
+  if (csrf.value && pendingRefresh.value === id)
+    err.value = "已保存，但数据刷新失败。请重新加载，无需再次提交。";
+  return false;
+}
 async function sendPurchase(
   path: string,
   body: unknown,
@@ -459,9 +468,9 @@ async function sendPurchase(
 ) {
   const id = s.value!.projectId;
   seq++;
-  await api("projects/" + id + "/" + path, body, "POST", k, rev);
-  await load(id);
-  if (err.value) throw Error("已提交，刷新失败。请重试或刷新页面");
+  const result = await api("projects/" + id + "/" + path, body, "POST", k, rev);
+  await refreshSaved(id);
+  return result.id as string;
 }
 async function api(
   path: string,
@@ -512,6 +521,7 @@ async function api(
       proof.value = "";
       s.value = undefined;
       mode.value = "";
+      pendingRefresh.value = undefined;
       identity.value = { csrf: "" };
       editing.value = false;
       page.value = 0;
@@ -521,7 +531,7 @@ async function api(
       seq++;
     }
     if (r.status === 412) conflict.value = true;
-    throw Error(result.message);
+    throw Object.assign(Error(result.message), { status: r.status });
   }
   return result;
 }
@@ -532,10 +542,10 @@ function error(e: unknown) {
       : String((e as Error).message);
 }
 async function switchProject(id: string) {
-  await load(id);
+  if (!(await load(id))) return;
   go(restricted.value ? 3 : 0);
 }
-async function load(id?: string) {
+async function load(id = pendingRefresh.value) {
   const n = ++seq;
   try {
     const session: Session | undefined = demoMode
@@ -558,7 +568,7 @@ async function load(id?: string) {
         : next
           ? await api("projects/" + next.id + "/overview")
           : undefined;
-    if (n !== seq) return;
+    if (n !== seq) return false;
     if (session) {
       const changed = identity.value.phone !== session.phone;
       identity.value = session;
@@ -595,10 +605,13 @@ async function load(id?: string) {
       page.value = 0;
     }
     if (next) localStorage.setItem(activeProjectKey, next.id);
+    pendingRefresh.value = undefined;
     err.value = "";
     conflict.value = false;
+    return true;
   } catch (e) {
-    error(e);
+    if (n === seq) error(e);
+    return false;
   }
 }
 const showPassword = ref(false),
@@ -681,8 +694,10 @@ async function createFromSheet(
   requestKey: string,
 ) {
   const result = await api("projects", { name, rows }, "POST", requestKey, 0);
-  await load(result.projectId);
-  if (err.value) throw Error("项目已创建，请刷新页面");
+  if (!(await refreshSaved(result.projectId))) {
+    panel.value = "";
+    return;
+  }
   go(0);
 }
 async function logout() {
@@ -727,7 +742,7 @@ async function respond(id: string, action: string) {
   authBusy.value = true;
   try {
     await api("projects/" + id + "/members", { action });
-    await load(action === "accept" ? id : undefined);
+    await refreshSaved(action === "accept" ? id : s.value?.projectId);
   } catch (e) {
     error(e);
   } finally {
@@ -1002,7 +1017,7 @@ async function save() {
     const result = await api(path, body, method);
     mode.value = "";
     proof.value = "";
-    await load(result.projectId);
+    if (!(await refreshSaved(result.projectId))) return;
     if (m === "创建项目" && !restricted.value) go(0);
     toast.value = "已保存";
     clearTimeout(timer);
@@ -1625,7 +1640,7 @@ const transaction = computed(() =>
               go(1);
               open('分类');
             "
-            @refresh="load()"
+            :refresh="() => load()"
           />
           <Construction
             ref="sitePage"
@@ -1739,7 +1754,7 @@ const transaction = computed(() =>
                 :id="s.projectId"
                 :revision="s.revision"
                 :api="api"
-                :refresh="load"
+                :refresh="async () => { await refreshSaved(s?.projectId); }"
               />
             </section>
             <section

@@ -49,7 +49,7 @@ const props = defineProps<{
     body: unknown,
     key: string,
     rev: number,
-  ) => Promise<void>;
+  ) => Promise<string>;
   photoUrl: (id: string) => string | undefined;
   viewPhoto: (id: string) => void;
 }>();

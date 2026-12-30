@@ -1,3 +1,4 @@
+import { summarize } from "./finance.mjs";
 import { budgetRows } from "./budget-import.mjs";
 import { migration, purchase } from "./purchase.mjs";
 import {
@@ -183,47 +184,9 @@ export function ledger(file) {
       "select e.*,exists(select 1 from proofs where p=e.p and batch=e.batch) as proof from entries e where p=? order by rowid desc",
       p,
     );
-    const expenses = rows("expenses").map((x) => {
-      const active = entries.filter(
-        (e) => e.expense === x.id && e.state === "posted",
-      );
-      const net = money(
-        sum(
-          active.filter((e) => e.kind !== "refund"),
-          (e) => e.amount,
-        ) -
-          sum(
-            active.filter((e) => e.kind === "refund"),
-            (e) => e.amount,
-          ),
-      );
-      const c = x.confirmed;
-      return {
-        ...x,
-        net,
-        due: c === null ? 0 : Math.max(c - net, 0),
-        over: c === null ? 0 : Math.max(net - c, 0),
-        forecast: c ?? Math.max(x.estimate ?? x.plan ?? 0, net),
-        gap: c === null && x.plan === null && x.estimate === null,
-      };
-    });
-    const total = (k) => sum(expenses, (x) => x[k] ?? 0);
-    const forecast = total("forecast");
     return {
-      name,
-      projectId: p,
-      permission,
-      revision,
-      budget,
-      netPaid: total("net"),
-      outstanding: total("due"),
-      overpaid: total("over"),
-      forecast,
-      remaining: budget === null ? null : budget - forecast,
-      unallocated: budget === null ? null : budget - total("plan"),
-      unpriced: expenses.filter((x) => x.confirmed === null).length,
-      incomplete: expenses.some((x) => x.gap),
-      expenses,
+      name, projectId: p, permission, revision, budget,
+      ...summarize(rows("expenses"), entries, budget, money),
       entries,
       purchases: rows("purchases"),
       offers: rows("offers").map(({ details, ...o }) => ({

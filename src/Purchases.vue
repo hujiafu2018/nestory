@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { today } from "./businessDate.mjs";
 import { actions, labels, purchaseStage } from "../progress.mjs";
 import { displayDate } from "./listChrome";
 import { status as paymentStatus, type Expense } from "./budgetView";
@@ -47,9 +48,10 @@ const props = defineProps<{
   hide: boolean;
   fmt: (v: number | null) => string;
   cents: (v: string) => number | null;
-  send: (path: string, b: unknown, key: string, rev: number) => Promise<void>;
+  refresh: () => Promise<boolean>;
+  send: (path: string, b: unknown, key: string, rev: number) => Promise<string>;
 }>();
-const emit = defineEmits(["budget", "refresh", "editing"]);
+const emit = defineEmits(["budget", "editing"]);
 const focus = ref(""),
   category = ref(""),
   query = ref(""),
@@ -174,6 +176,7 @@ function show(id: string) {
 const target = computed(() =>
   current.value.find((o) => o.id === f.value.offer),
 );
+const conflict = ref(false), reviewed = ref(false);
 let revision = 0,
   last = "",
   key = "";
@@ -189,6 +192,7 @@ function open(m: string, o?: Offer) {
     return;
   }
   err.value = "";
+  conflict.value = reviewed.value = false;
   mode.value = m;
   revision = props.s.revision;
   last = "";
@@ -202,7 +206,7 @@ function open(m: string, o?: Offer) {
     category: props.leaf[0]?.id || "",
     offer: o?.id || "",
     mode: "direct",
-    day: new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }),
+    day: today(),
   };
   if (m === "编辑采购" && x)
     Object.assign(f.value, {
@@ -219,8 +223,24 @@ const fees = {
   install: "安装费",
   discount: "优惠",
 };
-async function submit() {
+async function refreshDraft() {
   if (busy.value) return;
+  busy.value = true;
+  try {
+    if (!(await props.refresh())) {
+      err.value = "刷新失败，输入已保留，请重试";
+      return;
+    }
+    revision = props.s.revision;
+    conflict.value = false;
+    reviewed.value = true;
+    err.value = "";
+  } finally {
+    busy.value = false;
+  }
+}
+async function submit() {
+  if (busy.value || conflict.value || revision !== props.s.revision) return;
   busy.value = true;
   err.value = "";
   try {
@@ -256,15 +276,15 @@ async function submit() {
       key = uuid();
       last = sig;
     }
-    const old = current.value.length;
-    await props.send(path, body, key, revision);
-    if (m === "添加方案" && current.value.length > old)
-      chosen.value = [...chosen.value.slice(-3), current.value[old].id];
+    const savedId = await props.send(path, body, key, revision);
+    if (m === "添加方案")
+      chosen.value = [...chosen.value.slice(-3), savedId];
     if (m === "新增采购") {
       category.value = query.value = space.value = status.value = "";
     }
     mode.value = "";
   } catch (e) {
+    conflict.value = (e as { status?: number }).status === 412;
     err.value =
       e instanceof TypeError ? "网络中断，请重试" : (e as Error).message;
   } finally {
@@ -610,16 +630,14 @@ defineExpose({
           <label>原因<input required v-model="f.reason" /></label
         ></template>
         <p class="warn" v-if="err">{{ err }}</p>
+        <p v-if="reviewed" role="status">已刷新，原输入已保留。请核对最新信息后再提交。</p>
         <button
-          v-if="revision !== s.revision || err.includes('刷新')"
+          v-if="conflict || revision !== s.revision"
           type="button"
-          @click="
-            mode = '';
-            err = '';
-            emit('refresh');
-          "
+          :disabled="busy"
+          @click="refreshDraft"
         >
-          退出并刷新，重新核对
+          {{ busy ? "刷新中…" : "刷新并保留输入" }}
         </button>
         <button v-else class="primary" :disabled="busy">
           {{

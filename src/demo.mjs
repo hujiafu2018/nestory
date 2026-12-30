@@ -1,16 +1,12 @@
-import { transition } from "../progress.mjs";
+import { summarize } from "../finance.mjs";
+import { today, offsetDay as stageDate } from "./businessDate.mjs";
+import { labels, transition } from "../progress.mjs";
 import { budgetRows } from "../budget-import.mjs";
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
-import { emptyConstruction, changeConstruction } from "../construction.mjs";
+import { emptyConstruction, changeConstruction, inspectionStatus, parseConstructionPhoto } from "../construction.mjs";
 export const DEMO_STORAGE_KEY = "nestory:pages-demo:v1";
 const uid = () => crypto.randomUUID();
 const copy = (value) => JSON.parse(JSON.stringify(value));
-const today = () => new Date().toLocaleDateString("sv-SE");
-const stageDate = (days) => {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toLocaleDateString("sv-SE");
-};
 const require = (condition, message = "请检查填写内容", status = 422) => {
   if (!condition) throw Object.assign(new Error(message), { status });
 };
@@ -165,36 +161,12 @@ function seed() {
   return { version: 1, projects: [p], receipts: {} };
 }
 function overview(p) {
-  const expenses = p.expenses.map((x) => {
-    const net = sum(
-      p.entries.filter((e) => e.expense === x.id && e.state === "posted"),
-      (e) => (e.kind === "refund" ? -e.amount : e.amount),
-    );
-    return {
-      ...x,
-      net,
-      due: x.confirmed === null ? 0 : Math.max(x.confirmed - net, 0),
-      over: x.confirmed === null ? 0 : Math.max(net - x.confirmed, 0),
-      forecast: x.confirmed ?? Math.max(x.estimate ?? x.plan ?? 0, net),
-      gap: x.confirmed === null && x.estimate === null && x.plan === null,
-    };
-  });
-  const total = (key) => sum(expenses, (x) => x[key] ?? 0);
-  const forecast = total("forecast");
   const { proofs, constructionPhotos, id, ...data } = p;
   return {
     ...data,
     construction: p.construction || emptyConstruction(),
     projectId: id,
-    expenses,
-    forecast,
-    netPaid: total("net"),
-    outstanding: total("due"),
-    overpaid: total("over"),
-    remaining: p.budget === null ? null : p.budget - forecast,
-    unallocated: p.budget === null ? null : p.budget - total("plan"),
-    incomplete: expenses.some((x) => x.gap),
-    unpriced: expenses.filter((x) => x.confirmed === null).length,
+    ...summarize(p.expenses, p.entries, p.budget, money),
   };
 }
 const leaf = (p, id) => {
@@ -679,6 +651,7 @@ export function createDemoApi(storage, personal = false) {
       };
       // A proof can be large; it is already stored separately. Do not duplicate it in receipts.
       state.receipts[receiptKey] = { signature, result };
+      overview(savedProject); // Reject unsafe aggregates before committing the browser snapshot.
       persist(state);
       return result;
     },
@@ -708,31 +681,178 @@ export async function makeBackup(storage) {
   require(raw,"没有个人数据");
   return JSON.stringify({format:"nestory-personal-v1",created:new Date().toISOString(),data:JSON.parse(raw),digest:await checksum(JSON.stringify(JSON.parse(raw)))});
 }
+function indexRows(rows) {
+  require(Array.isArray(rows), "备份缺少记录");
+  const index = new Map();
+  for (const row of rows) {
+    require(typeof row?.id === "string" && row.id && !index.has(row.id), "记录编号缺失或重复");
+    index.set(row.id, row);
+  }
+  return index;
+}
+function validateRelations(p) {
+  const categories = indexRows(p.categories);
+  const parents = new Set(p.categories.map(c => c.parent));
+  const checked = new Set();
+  for (const c of p.categories) {
+    const path = new Set();
+    for (let id = c.id; id && !checked.has(id); id = categories.get(id).parent) {
+      require(categories.has(id) && !path.has(id), "分类层级无效");
+      path.add(id);
+    }
+    for (const id of path) checked.add(id);
+  }
+  const expenses = indexRows(p.expenses);
+  for (const e of p.expenses) require(!parents.has(e.category), "费用必须关联末级分类");
+  indexRows(p.plans);
+  for (const plan of p.plans) {
+    require(expenses.has(plan.expense), "付款计划关联无效");
+    date(plan.day);
+    money(plan.amount, 1);
+  }
+  const spaces = indexRows(p.spaces);
+  const purchases = indexRows(p.purchases);
+  const offers = indexRows(p.offers);
+  for (const o of p.offers) {
+    require(purchases.has(o.item), "方案关联无效");
+    optional(o.total);
+    if (o.link) require(/^https?:\/\//i.test(o.link) && URL.canParse(o.link), "方案链接无效");
+  }
+  const owned = new Set();
+  for (const x of p.purchases) {
+    if (x.space) require(spaces.has(x.space), "采购空间无效");
+    if (x.selected) require(offers.get(x.selected)?.item === x.id, "选定方案无效");
+    if (x.progress) require(x.selected && Object.hasOwn(labels, x.progress), "采购进度无效");
+    if (x.owned) {
+      require(!x.reference && expenses.has(x.owned) && !owned.has(x.owned), "采购独立费用无效");
+      owned.add(x.owned);
+    }
+  }
+  for (const x of p.purchases)
+    if (x.reference) require(expenses.has(x.reference) && !owned.has(x.reference), "采购费用无效");
+
+  const entries = indexRows(p.entries), allocated = new Map(), refunded = new Map();
+  const batches = new Map();
+  for (const e of p.entries) {
+    require(["payment","opening","refund"].includes(e.kind) &&
+      ["posted","pending","void"].includes(e.state), "流水类型或状态无效");
+    date(e.kind === "opening" ? e.cutoff : e.day);
+    require(typeof e.batch === "string" && e.batch, "缺少流水批次");
+    const previous = batches.get(e.batch);
+    require(!previous || (previous.kind === e.kind && previous.state === e.state), "流水批次不一致");
+    batches.set(e.batch,e);
+  }
+  for (const a of p.allocations) {
+    const original = entries.get(a.original), refund = entries.get(a.refund);
+    require(original && original.kind !== "refund" && refund?.kind === "refund" &&
+      original.expense === a.expense && refund.expense === a.expense, "退款原款关联错误");
+    money(a.amount, 1);
+    allocated.set(a.refund, money((allocated.get(a.refund) || 0) + a.amount));
+    if (refund.state === "posted") {
+      const used = money((refunded.get(a.original) || 0) + a.amount);
+      require(original.state === "posted" && used <= original.amount, "退款超出可退余额或原款无效");
+      refunded.set(a.original, used);
+    }
+  }
+  for (const e of p.entries)
+    if (e.kind === "refund") require(allocated.get(e.id) === e.amount, "退款分配合计错误");
+}
+
+function validateSite(p) {
+  const c = p.construction, stages = indexRows(c.stages), logs = indexRows(c.logs);
+  const inspections = indexRows(c.inspections), failed = new Map();
+  indexRows(c.issues);
+  function record(x) {
+    date(x.day);
+    if (x.photo) require(Object.hasOwn(p.constructionPhotos, x.photo), "施工照片缺失");
+  }
+  for (const file of Object.values(p.constructionPhotos)) parseConstructionPhoto(file);
+  for (const s of c.stages) {
+    spaceId(p, s.space);
+    require(["planned","active","paused","inspection","completed","cancelled","na"].includes(s.status), "施工阶段状态无效");
+    require(s.progress === null || (Number.isInteger(s.progress) && s.progress >= 0 && s.progress <= 100), "施工进度无效");
+    for (const d of [s.start,s.end,s.actualStart,s.actualEnd]) if (d) date(d);
+    if (s.status === "completed") {
+      const list = c.inspections.filter(i => i.stage === s.id);
+      require(s.actualEnd && s.progress === 100 && (!s.required || list.length) &&
+        list.every(i => inspectionStatus(c,i) === "passed") &&
+        !c.issues.some(i => i.stage === s.id && i.status !== "closed"), "已完工阶段仍有未完成事项");
+    }
+  }
+  for (const log of c.logs) {
+    require(stages.has(log.stage), "日志阶段无效");
+    spaceId(p, log.space);
+    record(log);
+  }
+  for (const i of c.inspections) {
+    require(stages.has(i.stage) && typeof i.submitted === "boolean" && i.items?.length, "验收记录无效");
+    record(i);
+    indexRows(i.items);
+    for (const x of i.items) {
+      require(["pass","fail","na","pending"].includes(x.result) && !(i.submitted && x.result === "pending"), "验收结果无效");
+      if (i.submitted && x.result === "fail") {
+        require(!failed.has(x.id), "检查项重复");
+        failed.set(x.id, i.id);
+      }
+    }
+  }
+  for (const issue of c.issues) {
+    require(stages.has(issue.stage), "整改阶段无效");
+    if (issue.inspection) {
+      require(!issue.log && inspections.get(issue.inspection)?.stage === issue.stage &&
+        failed.get(issue.item) === issue.inspection, "整改验收关联错误");
+      failed.delete(issue.item);
+    } else require(logs.get(issue.log)?.stage === issue.stage, "整改日志关联错误");
+    indexRows(issue.history);
+    let status = "open";
+    for (const event of issue.history) {
+      record(event);
+      if (status === "open" && event.action === "rectify") status = "review";
+      else {
+        require(status === "review" && event.action === "review" && ["pass","fail"].includes(event.result), "复验记录无效");
+        status = event.result === "pass" ? "closed" : "open";
+      }
+    }
+    require(status === issue.status, "整改状态与历史不符");
+  }
+  require(!failed.size, "缺少整改记录");
+}
+
 export async function previewBackup(storage, text) {
   const previous=storage.getItem(PERSONAL_KEY);
   const {format,created,data,digest}=JSON.parse(text);
-  require(format==="nestory-personal-v1" && data?.version===1 && Array.isArray(data.projects) && data.projects.length && data.receipts && typeof data.receipts==="object","请选择 Nestory 个人备份");
+  require(format==="nestory-personal-v1" && data?.version===1 && Array.isArray(data.projects) && data.projects.length && data.receipts && !Array.isArray(data.receipts) && typeof data.receipts==="object","请选择 Nestory 个人备份");
   const raw=JSON.stringify(data);
   require(await checksum(raw)===digest,"备份内容已改变，请选择原始备份文件");
   const ids=new Set();
   let expenses=0,entries=0;
   for(const p of data.projects){
-    require(typeof p.id==="string" && /^[\w-]+$/.test(p.id) && !ids.has(p.id) && Number.isSafeInteger(p.revision));
+    require(typeof p.id==="string" && /^[\w-]+$/.test(p.id) && !ids.has(p.id) && Number.isSafeInteger(p.revision) && p.revision >= 0);
     ids.add(p.id);
     name(p.name);
+    require(p.budget === null || Number.isSafeInteger(p.budget), "预算无效");
     optional(p.budget);
     for(const k of ["spaces","categories","expenses","entries","plans","purchases","offers","audit","allocations"])
       require(Array.isArray(p[k]),"备份缺少数据");
+    if (!Object.hasOwn(p, "construction")) {
+      require(!Object.keys(p.constructionPhotos || {}).length, "缺少照片对应的施工记录");
+      p.construction = emptyConstruction();
+    }
+    if (!Object.hasOwn(p, "constructionPhotos")) p.constructionPhotos = {};
+    for (const obj of [p.proofs, p.constructionPhotos, p.construction])
+      require(obj && typeof obj === "object" && !Array.isArray(obj), "备份结构错误");
     for(const k of Object.keys(emptyConstruction()))require(Array.isArray(p.construction[k]));
+    validateRelations(p);
+    validateSite(p);
     for(const x of p.expenses){
       find(p.categories,x.category);
       if(x.space)find(p.spaces,x.space);
-      [x.plan,x.estimate,x.confirmed].forEach(optional);
+      for (const amount of [x.plan,x.estimate,x.confirmed]) if (amount !== null) money(amount);
     }
     for(const e of p.entries){
       find(p.expenses,e.expense);
       money(e.amount,1);
-      require(JSON.parse(e.detail_json) && (!e.proof || p.proofs[e.batch]));
+      require(JSON.parse(e.detail_json) && (!e.proof || Object.hasOwn(p.proofs,e.batch)));
     }
     for(const a of p.audit){
       if(a.before_json)JSON.parse(a.before_json);
@@ -749,7 +869,7 @@ export async function previewBackup(storage, text) {
     overwrite:previous!==null,
     restore(){
       require(storage.getItem(PERSONAL_KEY)===previous,"清单已发生变化，请重新预览");
-      storage.setItem(PERSONAL_KEY,raw);
+      storage.setItem(PERSONAL_KEY,JSON.stringify(data));
     }
   };
 }
