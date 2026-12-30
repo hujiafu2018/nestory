@@ -5,6 +5,7 @@ import { displayDate } from "./listChrome";
 import { categoryIds, categoryPaths, type Item } from "./budgetView";
 import {
   ChevronDown,
+  Ellipsis,
   SlidersHorizontal,
   ChevronRight,
   Plus,
@@ -29,12 +30,28 @@ const props = defineProps<{
   spaces: { id: string; name: string }[];
   hasItems: boolean;
 }>();
-const emit = defineEmits<{ add: []; show: [id: string] }>();
+const emit = defineEmits<{ add: []; show: [id: string]; edit: [id: string] }>();
+const menu = ref<HTMLDialogElement>();
+const menuRow = ref<Row>();
+function more(row: Row, event: MouseEvent) {
+  menuRow.value = row;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  if (menu.value) {
+    menu.value.style.left = Math.max(8, box.right - 174) + "px";
+    menu.value.style.top = Math.max(8, Math.min(window.innerHeight - 116, box.bottom + 4)) + "px";
+    menu.value.showModal();
+  }
+}
+function choose(edit: boolean) {
+  menu.value?.close();
+  if (menuRow.value) edit ? emit("edit", menuRow.value.id) : emit("show", menuRow.value.id);
+}
 const query = defineModel<string>("query", { required: true });
 const space = defineModel<string>("space", { required: true });
 const status = defineModel<string>("status", { required: true });
 const category = defineModel<string>("category", { required: true });
 const paths = computed(() => categoryPaths(props.categories));
+const sort = ref("");
 const advanced = ref(false);
 const keyOf = (x: Row) =>
   x.category && paths.value.has(x.category) ? x.category : "-";
@@ -44,7 +61,19 @@ const base = computed(() => {
   return props.rows.filter((x) => ids.has(keyOf(x)));
 });
 const filtered = computed(() =>
-  base.value.filter((x) => !status.value || x.state === status.value),
+  base.value
+    .filter((x) => !status.value || x.state === status.value)
+    .sort((a, b) =>
+      sort.value === "name"
+        ? a.name.localeCompare(b.name, "zh-CN")
+        : sort.value === "deadline"
+          ? (a.deadline || "9999-99-99").localeCompare(
+              b.deadline || "9999-99-99",
+            )
+          : sort.value === "offers"
+            ? b.count - a.count
+            : 0,
+    ),
 );
 const chips = computed(() =>
   ["", ...stages].map((value) => ({
@@ -97,6 +126,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => observer.disconnect());
 function reset() {
+  sort.value = "";
   category.value = "";
   query.value = space.value = status.value = "";
 }
@@ -121,7 +151,7 @@ function reset() {
         /></label>
         <button
           class="mobile filter-toggle"
-          :class="{ on: advanced || category || space }"
+          :class="{ on: advanced || category || space || sort }"
           :aria-expanded="advanced"
           @click="advanced = !advanced"
         >
@@ -141,6 +171,12 @@ function reset() {
             <option v-for="x in spaces" :key="x.id" :value="x.id">
               {{ x.name }}
             </option>
+          </select>
+          <select v-model="sort" aria-label="采购排序">
+            <option value="">默认排序</option>
+            <option value="deadline">下单期限优先</option>
+            <option value="offers">方案数量优先</option>
+            <option value="name">名称排序</option>
           </select>
           <button @click="reset">重置</button>
         </div>
@@ -204,11 +240,15 @@ function reset() {
                 x.deadline ? " · 最晚下单 " + displayDate(x.deadline) : ""
               }}{{ x.offer ? " · " + x.offer : "" }}</small
             >
-            <ChevronRight />
+            <ChevronRight class="mobile" />
           </button>
+          <button class="dots" :aria-label="x.name + ' 更多操作'" @click="more(x, $event)"><Ellipsis /></button>
         </div>
       </template>
     </section>
+    <dialog ref="menu" class="popup" aria-label="采购更多操作" @click.self="menu?.close()">
+      <div class="drawer"><button @click="choose(false)">查看详情</button><button @click="choose(true)">编辑采购</button></div>
+    </dialog>
   </div>
 </template>
 <style scoped src="./budget-list.css"></style>
@@ -216,7 +256,7 @@ function reset() {
 .purchase-list {
   --cols: minmax(88px, 0.56fr) minmax(64px, 1fr) 54px minmax(80px, 1.4fr)
     minmax(110px, 1.2fr) 96px 76px;
-  --end: 22px;
+  --end: 48px;
 }
 .selectors {
   flex: 1;
@@ -259,7 +299,7 @@ function reset() {
 }
 @media (min-width: 801px) {
   .expense {
-    grid-template-columns: var(--cols) var(--end);
+    grid-template-columns: var(--cols);
   }
 }
 </style>

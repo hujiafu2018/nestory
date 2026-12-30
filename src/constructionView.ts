@@ -1,22 +1,13 @@
 import { today } from "./businessDate.mjs";
 import type {
   Stage,
-  StageStatus,
   Inspection,
   Issue,
   ConstructionState,
 } from "../construction.mjs";
-import { inspectionStatus } from "../construction.mjs";
+import { inspectionStatus, stageStatuses } from "../construction.mjs";
 
-export const statuses: Record<StageStatus, string> = {
-  planned: "待开始",
-  active: "进行中",
-  paused: "已暂停",
-  inspection: "待验收",
-  completed: "已完成",
-  cancelled: "已取消",
-  na: "不适用",
-};
+export const statuses = stageStatuses;
 export const closed = (s: Stage) =>
   ["completed", "cancelled", "na"].includes(s.status);
 export { today };

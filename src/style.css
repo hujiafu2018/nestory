@@ -115,3 +115,10 @@ header nav svg { width: 22px; height: 22px; }
   .header-account { gap: 2px; }
 }
 .recent-flow{gap:12px}.recent-flow-info{flex:1;min-width:0}.recent-flow-info small{margin-top:3px;line-height:1.4}.recent-flow-amount{color:var(--ink);font-variant-numeric:tabular-nums;text-align:right;flex-shrink:0}.recent-flow-amount.refund{color:var(--success)}
+
+/* Shared standalone detail navigation */
+.detail-navigation,.construction-page{grid-column:1/-1;min-width:0}
+.detail-navigation{display:flex;align-items:center;margin:0 0 14px}
+.detail-back{display:inline-flex;gap:8px;min-height:44px;padding:0 15px;border:1px solid var(--border);border-radius:12px;background:var(--paper);color:var(--accent);font-weight:650}
+.detail-back:hover,.detail-back:focus-visible{background:var(--soft);opacity:1}
+@media(max-width:800px){.detail-navigation{margin-bottom:10px}.detail-back{padding:0 12px}}

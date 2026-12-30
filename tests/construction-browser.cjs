@@ -75,6 +75,9 @@ async function main() {
       });
   await until(async () => (await fetch(`http://${host}:${port}`)).ok);
   const testUrl = `http://${host}:${port}` + (pages ? "/nestory/" : "/");
+  const entryUrl = process.env.NESTORY_TEST_ROUTES === "1" && !pages
+    ? testUrl + "budget/flows"
+    : testUrl;
   browser = child(edge, [
     "--headless=new",
     "--disable-gpu",
@@ -83,11 +86,11 @@ async function main() {
     ...(lan ? ["--no-proxy-server"] : []),
     `--user-data-dir=${join(root, "profile")}`,
     `--remote-debugging-port=${dbg}`,
-    testUrl,
+    entryUrl,
   ]);
   const target = await until(async () =>
     (await (await fetch(`http://127.0.0.1:${dbg}/json/list`)).json()).find(
-      (x) => x.type === "page" && x.url === testUrl,
+      (x) => x.type === "page" && x.url.startsWith(testUrl),
     ),
   );
   ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -98,6 +101,7 @@ async function main() {
   let num = 0;
   const pending = new Map();
   const errors = [];
+  let acceptDialogs = true;
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const id = ++num;
@@ -111,7 +115,7 @@ async function main() {
       pending.delete(x.id);
       x.error ? p.reject(x.error) : p.resolve(x.result);
     } else if (x.method === "Page.javascriptDialogOpening")
-      void call("Page.handleJavaScriptDialog", { accept: true });
+      void call("Page.handleJavaScriptDialog", { accept: acceptDialogs });
     else if (x.method === "Runtime.exceptionThrown")
       errors.push(x.params.exceptionDetails.text);
   };
@@ -130,11 +134,16 @@ async function main() {
   const has = (t) =>
     ev(`document.body.innerText.includes(${JSON.stringify(t)})`);
   const click = async (t) => {
-    await until(() =>
-      ev(
-        `Array.from(document.querySelectorAll('button')).some(x=>x.offsetWidth&&x.textContent.trim()===${JSON.stringify(t)})`,
-      ),
-    );
+    try {
+      await until(() =>
+        ev(
+          `Array.from(document.querySelectorAll('button')).some(x=>x.offsetWidth&&x.textContent.trim()===${JSON.stringify(t)})`,
+        ),
+      );
+    } catch (error) {
+      console.error("Missing button", t, await ev(`({path:location.pathname+location.hash, buttons:[...document.querySelectorAll('button')].filter(x=>x.offsetWidth).map(x=>x.textContent.trim()).slice(0,40), active:document.querySelector('header nav .on')?.textContent.trim()})`));
+      throw error;
+    }
     await ev(
       `Array.from(document.querySelectorAll('button')).find(x=>x.offsetWidth&&x.textContent.trim()===${JSON.stringify(t)}).click()`,
     );
@@ -144,6 +153,8 @@ async function main() {
     await until(() => ev("!!document.querySelector(" + selector + ")"));
     await ev("document.querySelector(" + selector + ").click()");
     await until(() => ev('document.querySelector(".profile-drawer[open]")?.ariaLabel === ' + JSON.stringify(label)));
+    if (["预算表导入导出","备份与恢复"].includes(label))
+      await until(()=>ev('!!document.querySelector(".data-panel fieldset")'));
   };
   const backProfile = async () => {
     await ev('document.querySelector(".profile-drawer [aria-label=返回]").click()');
@@ -163,6 +174,10 @@ async function main() {
     if (lan) await call("Page.navigate", { url: testUrl });
     try {
       await until(() => ev('!!document.querySelector("input[type=password]")'));
+      if (process.env.NESTORY_TEST_ROUTES === "1" && !lan) {
+        assert.equal(await ev("location.pathname"), "/budget/flows");
+        assert.equal(await ev('!!document.querySelector("header nav")'), false);
+      }
     } catch (error) {
       if (lan)
         console.error(
@@ -209,6 +224,12 @@ async function main() {
       if (label==="construction log" && width<=800) {
         assert.ok(await ev(`document.querySelector(".detail-actions").getBoundingClientRect().bottom<=document.querySelector("header nav").getBoundingClientRect().top+1`),"detail action clearance");
       }
+      if (label.startsWith("construction photo picker")) {
+        assert.ok(await ev(`(()=>{const form=document.querySelector('.construction-form'),grid=form.querySelector('.log-photo-grid');form.scrollTop=form.scrollHeight;return form.scrollWidth<=form.clientWidth && grid.scrollWidth<=grid.clientWidth && getComputedStyle(grid).gridTemplateColumns.split(' ').length===3})()`), label + " grid " + width);
+      }
+      if (label === "construction photo preview") {
+        assert.ok(await ev("(()=>{const d=document.querySelector('.photo-preview[open]'),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&d.scrollWidth<=d.clientWidth})()"), label + " " + width);
+      }
       if (process.env.NESTORY_WORK_IMAGES && label.startsWith("construction")) {
         const shot = await call("Page.captureScreenshot", {format:"png"});
         require("node:fs").writeFileSync(join(process.env.NESTORY_WORK_IMAGES,label.replaceAll(" ","-") + width + ".png"), Buffer.from(shot.data,"base64"));
@@ -217,6 +238,121 @@ async function main() {
         const shot = await call("Page.captureScreenshot", {format:"png"});
         require("node:fs").writeFileSync(join(process.env.NESTORY_PROFILE_IMAGES,label + width + ".png"),Buffer.from(shot.data,"base64"));
       }
+    }
+  }
+  async function checkMultiPhotoDraft() {
+    assert.ok(await ev('document.querySelector(".log-photo-field input").multiple && getComputedStyle(document.querySelector(".log-photo-field input")).display === "none"'));
+    assert.ok(await has("添加照片"));
+    const add = (count, start = 0) => ev(`(async()=>{
+      const input=document.querySelector('.log-photo-field input'), dt=new DataTransfer();
+      for(let i=0;i<${count};i++){
+        const canvas=document.createElement('canvas');canvas.width=300+${start}+i;canvas.height=150;
+        const ctx=canvas.getContext('2d');ctx.fillStyle='hsl('+((i+${start})*36)+' 35% 50%)';ctx.fillRect(0,0,canvas.width,150);
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+        dt.items.add(new File([blob],'test-'+(${start}+i)+'.png',{type:'image/png'}));
+      }
+      input.files=dt.files;input.dispatchEvent(new Event('change'));
+    })()`);
+    const count = () => ev('document.querySelectorAll(".log-photo-field .photo-item").length');
+    await add(10);
+    await until(()=>has("最多添加 9 张"));
+    assert.equal(await count(), 0);
+    await add(2);
+    await until(async()=>await count()===2);
+    await ev(`(()=>{const input=document.querySelector('.log-photo-field input'),dt=new DataTransfer();dt.items.add(new File(['bad'],'bad.txt',{type:'text/plain'}));input.files=dt.files;input.dispatchEvent(new Event('change'))})()`);
+    await until(()=>ev('document.querySelector(".photo-error")?.textContent.includes("单张最大 4 MB")'));
+    assert.equal(await count(),2);
+    await ev(`(()=>{const input=document.querySelector('.log-photo-field input'),dt=new DataTransfer();dt.items.add(new File(['bad'],'bad.png',{type:'image/png'}));input.files=dt.files;input.dispatchEvent(new Event('change'))})()`);
+    await until(()=>has("照片无法预览"));
+    assert.equal(await count(),2);
+    await add(7,2);
+    await until(async()=>await count()===9);
+    assert.equal(await ev('!!document.querySelector(".log-photo-field .add-photo")'), false);
+    await ev(`document.querySelector('[aria-label="预览照片 1"]').click()`);
+    await until(()=>ev('document.querySelector(".photo-preview[open] img")?.naturalWidth===300'));
+    await click("下一张");
+    await until(()=>ev('document.querySelector(".photo-preview[open] img")?.naturalWidth===301'));
+    await checkWidths("construction photo preview");
+    await ev('document.querySelector("[aria-label=关闭预览]").click()');
+    await until(()=>ev('!document.querySelector(".photo-preview[open]") && !!document.querySelector(".construction-form")'));
+    await ev(`document.querySelector('[aria-label="删除照片 2"]').click()`);
+    assert.equal(await count(),8);
+    await add(1,9);
+    await until(async()=>await count()===9);
+    await checkWidths("construction photo picker");
+    await ev("document.querySelector('.shell').classList.add('dark')");
+    await checkWidths("construction photo picker dark");
+    await ev("document.querySelector('.shell').classList.remove('dark')");
+    assert.ok(await ev('document.querySelector(".construction-form").scrollWidth<=document.querySelector(".construction-form").clientWidth'));
+  }
+  async function checkSavedPhotos() {
+    await until(()=>ev('document.querySelectorAll(".saved-photos .thumb").length===9 && document.querySelector(".saved-photos .thumb")?.naturalWidth===300'));
+    await ev('document.querySelector(".saved-photos button:nth-child(2)").click()');
+    await until(()=>ev('document.querySelector(".photo-preview[open] img")?.naturalWidth===302'));
+    await ev('document.querySelector("[aria-label=关闭预览]").click()');
+    await until(()=>ev('!document.querySelector(".photo-preview[open]")'));
+    await checkWidths("construction log");
+  }
+  async function checkPhotoScenario() {
+    await click("施工");
+    if (!pages) {
+      await click("新增阶段");
+      await fill("阶段名称", "多图测试阶段");
+      await click("保存");
+      await saved();
+      await ev('document.querySelector(".construction-stage").click()');
+      await click("更新进度");
+      await fill("阶段状态", "active");
+      await click("保存");
+      await saved();
+      await click("返回阶段");
+    }
+    await click("记日志");
+    await fill("施工内容", "多图现场测试");
+    await checkMultiPhotoDraft();
+    if (!pages) {
+      // An old service rejects the new route rather than accepting a text-only log.
+      await ev(`window.oldFetch=window.fetch;window.fetch=(url,...args)=>String(url).endsWith('/construction/log-photos')?Promise.resolve(new Response(JSON.stringify({message:'路径错误'}),{status:404,headers:{'Content-Type':'application/json'}})):window.oldFetch(url,...args)`);
+      await click("保存");
+      await until(()=>has("照片未保存"));
+      assert.equal(await ev('document.querySelectorAll(".log-photo-field .photo-item").length'),9);
+      assert.equal(await ev('document.querySelector(".construction-form textarea").value'),"多图现场测试");
+      await ev('window.fetch=window.oldFetch');
+    }
+    await ev('document.querySelector(".mask .primary").click();document.querySelector(".mask .primary").click()');
+    await saved();
+    await ev('document.querySelector(".active .construction-stage").click()');
+    await until(()=>has("多图现场测试"));
+    await checkSavedPhotos();
+    // Repair a previous text-only log, without adding another record or altering its content.
+    await click("记日志");
+    await fill("施工内容", "缺图记录测试");
+    await click("保存");
+    await saved();
+    await until(()=>has("缺图记录测试"));
+    const logEntries=await ev('document.querySelectorAll(".construction .entry").length');
+    await ev(`Array.from(document.querySelectorAll('.construction .entry')).find(x=>x.querySelector('.construction-content')?.textContent==='缺图记录测试').querySelector('.supplement-photo').click()`);
+    await until(()=>ev('!!document.querySelector(".supplement-context") && document.querySelector(".construction-form .primary").disabled'));
+    await ev(`(async()=>{const canvas=document.createElement('canvas');canvas.width=180;canvas.height=120;canvas.getContext('2d').fillRect(0,0,180,120);const blob=await new Promise(r=>canvas.toBlob(r));const input=document.querySelector('.log-photo-field input'),dt=new DataTransfer();for(let i=0;i<2;i++)dt.items.add(new File([blob],i+'.png',{type:'image/png'}));input.files=dt.files;input.dispatchEvent(new Event('change'))})()`);
+    await until(()=>ev('document.querySelectorAll(".log-photo-field .photo-item").length===2'));
+    await checkWidths("construction photo picker supplement");
+    await ev('document.querySelector(".mask .primary").click();document.querySelector(".mask .primary").click()');
+    await saved();
+    await until(()=>ev(`Array.from(document.querySelectorAll('.construction .entry')).find(x=>x.querySelector('.construction-content')?.textContent==='缺图记录测试').querySelectorAll('.saved-photos .thumb').length===2`));
+    assert.equal(await ev('document.querySelectorAll(".construction .entry").length'),logEntries);
+    await click("返回阶段");
+    if (!pages) {
+      // Two real PNGs exceed the former 6 MB encoded JSON limit.
+      await click("记日志");
+      await fill("施工内容", "大图请求测试");
+      await ev(`(async()=>{const blob=await (await fetch('/home.png')).blob(),input=document.querySelector('.log-photo-field input'),dt=new DataTransfer();for(let i=0;i<2;i++)dt.items.add(new File([blob],i+'.png',{type:'image/png'}));input.files=dt.files;input.dispatchEvent(new Event('change'))})()`);
+      await until(()=>ev('document.querySelectorAll(".log-photo-field .photo-item").length===2'));
+      await click("保存");
+      await saved();
+      await ev('document.querySelector(".active .construction-stage").click()');
+      await until(()=>has("大图请求测试"));
+      assert.equal(await ev('document.querySelectorAll(".saved-photos .thumb").length'),13);
+      await click("返回阶段");
     }
   }
   async function checkModalScroll() {
@@ -480,7 +616,7 @@ async function main() {
     await remove(1);
     await click("保存");
     await saved();
-    await click("‹ 返回清单");
+    await click("返回清单");
     await openPurchase();
     await until(() => has("无参数方案"));
     await call("Page.reload");
@@ -504,7 +640,283 @@ async function main() {
     console.log("CMP01–03 OK: add/remove, optional, validation, duplicate submit, old parameters (Pages), reload, 375/390/430/1350 widths");
     await Promise.race([call("Browser.close"), delay(1500)]);
   }
+  async function checkRouting() {
+    const at = (path) => until(() => ev(pages ? `location.hash === ${JSON.stringify("#" + path)}` : `location.pathname === ${JSON.stringify(path)}`));
+    await click("总览");
+    await at("/overview");
+    await click("预算");
+    await at("/budget/details");
+    await click("资金流水");
+    await at("/budget/flows");
+    await checkWidths("flow route");
+    await call("Page.reload");
+    await until(() => ev('document.querySelector(".budget-content .scroll .on")?.textContent.trim()==="资金流水"'));
+    await ev("history.back()");
+    await at("/budget/details");
+    await ev("history.forward()");
+    await at("/budget/flows");
+    await click("报价核验");
+    await at("/budget/quotation");
+    await until(() => ev('!!document.querySelector("textarea[aria-label=报价明细]")'));
+    await ev(`(()=>{const e=document.querySelector('textarea[aria-label=报价明细]');e.value='路由草稿';e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    acceptDialogs = false;
+    await ev("history.back()");
+    await delay(350);
+    await at("/budget/quotation");
+    assert.equal(await ev('document.querySelector("textarea[aria-label=报价明细]").value'), "路由草稿");
+    acceptDialogs = true;
+    await click("施工");
+    await at("/construction/stages");
+    await click("验收记录");
+    await at("/construction/inspection");
+    await click("问题整改");
+    await at("/construction/rectification");
+    await checkWidths("construction route");
+    await ev("history.back()");
+    await at("/construction/inspection");
+    await call("Page.reload");
+    await until(() => ev('document.querySelector(".work-tabs [aria-pressed=true]")?.textContent.includes("验收记录")'));
+    const currentPath = () => ev(pages ? "location.hash.slice(1)" : "location.pathname");
+    const openPath = async path => {
+      await call("Page.navigate", {url: pages ? testUrl + "#" + path : testUrl.replace(/\/$/, "") + path});
+      await at(path);
+    };
+    await click("采购");
+    if (!pages) {
+      await click("新增采购");
+      await fill("采购名称", "路由测试采购");
+      await click("保存");
+      await saved();
+    }
+    await until(() => ev('!!document.querySelector(".purchase-list .expense .name")'));
+    await ev(`document.querySelector('.purchase-list .expense .name').closest('button').click()`);
+    await until(() => has("方案比价"));
+    const detailChrome = async () => {
+      assert.ok(await ev("!!document.querySelector('.detail-navigation .detail-back')"));
+      assert.equal(await ev("!!document.querySelector('main .row.title')"), false);
+      assert.equal(await ev("Array.from(document.querySelectorAll('main .dots, main .shortcuts .square')).some(e=>e.offsetWidth)"), false);
+      assert.equal(await ev("Array.from(document.querySelectorAll('main .budget-top, main .workspace-switch')).some(e=>e.offsetWidth)"), false);
+    };
+    await detailChrome();
+    const purchasePath = await currentPath();
+    assert.match(purchasePath, /^\/purchase\/detail\/[\w-]+\/[\w-]+$/);
+    await checkWidths("purchase detail route");
+    await call("Page.reload");
+    await until(() => has("方案比价"));
+    await at(purchasePath);
+    await ev("history.back()");
+    await at("/purchase");
+    await ev("history.forward()");
+    await at(purchasePath);
+    await click("返回清单");
+    await at("/purchase");
+    await ev("document.querySelector('.purchase-list .dots').click()");
+    await click("编辑采购");
+    await until(() => ev("!!document.querySelector('.buy .mask')"));
+    await fill("需求与规格", "详情布局验证");
+    await ev("document.querySelector('.buy .mask .primary').click();document.querySelector('.buy .mask .primary').click()");
+    await saved();
+    await ev("document.querySelector('.purchase-list .expense').click()");
+    await until(() => has("详情布局验证"));
+    await click("返回清单");
+    await at("/purchase");
+    const [, , , , purchaseId] = purchasePath.split("/");
+    await openPath("/purchase/detail/not-authorized-project/" + purchaseId);
+    await until(() => has("该采购项不存在或当前项目无权访问"));
+    assert.equal(await has("方案比价"), false);
+    await click("返回清单");
+    await click("供应商与资料");
+    await at("/purchase/records");
+    await call("Page.reload");
+    await until(() => ev('document.querySelector(".workspace-switch .on")?.textContent.trim()==="供应商与资料"'));
+    await click("施工");
+    await at("/construction/stages");
+    await until(() => has("新增阶段"));
+    if (!(await ev('Array.from(document.querySelectorAll(".construction-stage")).some(e=>e.offsetWidth)'))) {
+      await click("新增阶段");
+      await fill("阶段名称", "路由测试阶段");
+      await click("保存");
+      await saved();
+    }
+    await until(() => ev('Array.from(document.querySelectorAll(".construction-stage")).some(e=>e.offsetWidth)'));
+    await ev('Array.from(document.querySelectorAll(".construction-stage")).find(e=>e.offsetWidth).click()');
+    await until(() => ev('!!document.querySelector(".detail-actions")'));
+    const stagePath = await currentPath();
+    assert.match(stagePath, /^\/construction\/detail\/[\w-]+\/[\w-]+\/logs$/);
+    await ev('document.querySelectorAll(".work-tabs button")[1].click()');
+    await at(stagePath.replace(/logs$/, "inspection"));
+    await ev('document.querySelectorAll(".work-tabs button")[2].click()');
+    const issuePath = stagePath.replace(/logs$/, "rectification");
+    await at(issuePath);
+    await call("Page.reload");
+    await until(() => ev('document.querySelector(".work-tabs [aria-pressed=true]")?.textContent.includes("问题整改")'));
+    await detailChrome();
+    await checkWidths("construction detail route");
+    await click("返回阶段");
+    await at("/construction/stages");
+    await click("我的");
+    await openProfile("空间管理");
+    await at("/profile/spaces");
+    await call("Page.reload");
+    await until(() => ev('document.querySelector(".profile-drawer[open]")?.ariaLabel==="空间管理"'));
+    await backProfile();
+    await at("/profile");
+    const managementRoutes = [
+      ["/profile/projects", "切换项目"],
+      ["/profile/categories", "预算分类"],
+      ["/profile/budget-transfer", "预算表导入导出"],
+      ["/profile/backup", "备份与恢复"],
+      ["/profile/audit", "操作记录"],
+      ["/profile/appearance", "外观与显示"],
+      ...(!pages ? [["/profile/members", "成员与权限"]] : []),
+    ];
+    for (const [path, label] of managementRoutes) {
+      await openPath(path);
+      await until(() => ev('document.querySelector(".profile-drawer[open]")?.ariaLabel===' + JSON.stringify(label)));
+      if (["预算表导入导出", "备份与恢复"].includes(label))
+        await until(() => ev('!!document.querySelector(".data-panel fieldset")'));
+      await backProfile();
+      await at("/profile");
+    }
+    if (pages) {
+      await ev("location.hash = '#/profile/members'");
+      await at("/profile");
+      assert.equal(await ev('!!document.querySelector(".profile-drawer[open]")'), false);
+    }
+    if (pages) {
+      await click("预算");
+      await until(() => ev('!!document.querySelector(".expense-list .expense .name")'));
+      await ev('document.querySelector(".expense-list .expense .name").closest("button").click()');
+      await until(() => ev('!!document.querySelector(".page-detail")'));
+      await detailChrome();
+      await checkWidths("budget detail route");
+      const budgetPath = await currentPath();
+      assert.match(budgetPath, /^\/budget\/details\/detail\/[\w-]+\/[\w-]+$/);
+      await call("Page.reload");
+      await until(() => ev('!!document.querySelector(".page-detail")'));
+      await ev("history.back()");
+      await at("/budget/details");
+      await until(() => ev('!document.querySelector(".page-detail")'));
+      await ev("document.querySelector('.expense-list .dots').click()");
+      await click("修改费用");
+      await until(() => ev("!!document.querySelector('.mask')"));
+      await ev("document.querySelector('.mask [aria-label=取消]').click()");
+      await saved();
+      await click("资金流水");
+      await until(() => ev('!!document.querySelector(".flow-list .expense .name")'));
+      await ev('document.querySelector(".flow-list .expense .name").closest("button").click()');
+      await until(() => ev('!!document.querySelector(".page-detail")'));
+      await detailChrome();
+      await checkWidths("flow detail route");
+      assert.match(await currentPath(), /^\/budget\/flows\/detail\/[\w-]+\/[\w-]+$/);
+      await call("Page.reload");
+      await until(() => ev('!!document.querySelector(".page-detail")'));
+      await ev('document.querySelector(".detail-back").click()');
+      await at("/budget/flows");
+    }
+    if (!pages) {
+      for (const p of ["/overview", "/budget/flows", "/construction/inspection", "/profile", purchasePath, stagePath, "/profile/spaces"]) {
+        const response = await fetch(testUrl.replace(/\/$/, "") + p);
+        assert.equal(response.status, 200, p);
+        assert.match(response.headers.get("content-type"), /text\/html/);
+      }
+      for (const p of ["/unknown-route", "/assets/missing.js", "/data/nestory.db"]) {
+        assert.equal((await fetch(testUrl.replace(/\/$/, "") + p)).status, 404, p);
+      }
+      assert.notEqual((await fetch(testUrl + "api/v1/projects")).headers.get("content-type"), "text/html;charset=utf-8");
+    } else {
+      await ev("location.hash = '#/unknown-route'");
+      await at("/overview");
+      await ev(`(()=>{const k='nestory:pages-demo:v1',data=JSON.parse(localStorage.getItem(k));localStorage.setItem('nestory:personal:v1',JSON.stringify(data))})()`);
+      await call("Page.reload");
+      await click("打开个人清单");
+      await until(() => has("返回演示"));
+      await click("我的");
+      await at("/profile");
+      assert.equal(await ev("location.search"), "?personal");
+      await click("预算");
+      await at("/budget/details");
+      await call("Page.reload");
+      await until(() => has("返回演示"));
+      assert.equal(await ev("location.search"), "?personal");
+      await ev("history.back()");
+      await at("/profile");
+      assert.equal(await ev("location.search"), "?personal");
+      await click("返回演示");
+      await until(() => has("公开演示"));
+      assert.equal(await ev("location.search"), "");
+    }
+    assert.deepEqual(errors, []);
+    console.log("R01–R06 OK: history/hash, nested and detail navigation, reload, back/forward, canceled draft, 375/390/430/1350 widths, safe fallback or personal mode");
+    await Promise.race([call("Browser.close"), delay(1500)]);
+  }
   if (pages) {
+    if (process.env.NESTORY_TEST_ROUTES === "1") { await checkRouting(); return; }
+    if(process.env.NESTORY_TEST_TOOLS==="1"){
+      await click("预算");
+      await click("费用分析");
+      await until(()=>has("月度净支出"));
+      await checkWidths("analysis");
+      await click("预算偏差");
+      await until(()=>ev("document.querySelectorAll('.insights .offset').length===3"));
+      await checkWidths("deviation");
+      await ev("document.querySelectorAll('.budget-content>.scroll button')[2].click()");
+      await until(()=>has("关闭计划"));
+      await checkWidths("plans");
+      await click("报价核验");
+      await click("核验报价");
+      await until(()=>has("请先输入报价"));
+      await ev(`(()=>{const t=document.querySelector('.insights textarea');t.value=['主材|客厅|地砖|10500','家具软装|客厅|沙发|10','家具软装|客厅|沙发|20'].join(String.fromCharCode(10));t.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+      await click("核验报价");
+      await until(()=>has("疑似重复"));
+      assert.ok(await has("高于预算"));
+      assert.ok(await has("可能漏项"));
+      await checkWidths("quote");
+      await click("采购");
+      await click("供应商与资料");
+      await until(()=>has("暂无资料"));
+      await click("新增资料");
+      await fill("名称","测试店");
+      await fill("联系人","测试员");
+      await ev("window.originalConfirm=window.confirm;window.confirm=()=>{window.discardAsked=true;return false}");
+      await click("取消");
+      assert.ok(await ev("window.discardAsked && !!document.querySelector('.records form')"));
+      await ev("window.confirm=window.originalConfirm");
+      await fill("关联采购","demo-buy");
+      await checkWidths("record form");
+      await ev("document.querySelector('.records .primary').click();document.querySelector('.records .primary').click()");
+      await saved();
+      await until(()=>has("测试店"));
+      assert.equal(await ev("document.querySelectorAll('.records details').length"),1);
+      await ev("document.querySelector('.records summary').click()");
+      await checkWidths("records");
+      await click("新增资料");
+      await fill("类型","合同");
+      await fill("名称","测试合同");
+      await ev(`(()=>{const t=new DataTransfer();t.items.add(new File(["%PDF-1.4","%%EOF"],"sample.pdf",{type:"application/pdf"}));const input=document.querySelector('.records input[type=file]');input.files=t.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+      await click("保存");
+      await saved();
+      await until(()=>has("测试合同"));
+      await ev("document.querySelector('.records summary').click()");
+      await ev("window.recordDownloads=[];URL.createObjectURL=b=>{recordDownloads.push(b);return 'about:blank'};HTMLAnchorElement.prototype.click=()=>{};document.querySelector('.records details .actions button').click()");
+      await until(()=>ev("window.recordDownloads.length===1"));
+      assert.equal(await ev("recordDownloads[0].text()"),"%PDF-1.4%%EOF");
+      await click("客厅窗帘 ›");
+      await until(()=>has("方案比价"));
+      await click("返回清单");
+      await until(()=>has("新增采购"));
+      await ev(`(()=>{document.querySelector('main').style.minHeight="3000px";window.scrollTo(0,400)})()`);
+      await delay(150);
+      const originY=await ev("window.scrollY");
+      assert.ok(originY>0);
+      await ev("document.querySelector('.purchase-list .expense .name').closest('button').click()");
+      await click("返回清单");
+      await until(()=>ev("window.scrollY==="+originY));
+      assert.deepEqual(errors,[]);
+      console.log("OPT01–03,05 OK");
+      await Promise.race([call("Browser.close"),delay(1500)]);
+      return;
+    }
     if (process.env.NESTORY_TEST_HOME === "1") {
       await until(() => has("采购概况"));
       const fixture = async (change) => {
@@ -570,6 +982,13 @@ async function main() {
       return;
     }
     await checkTimeline();
+    if (process.env.NESTORY_TEST_LOG_PHOTOS === "1") {
+      await checkPhotoScenario();
+      assert.deepEqual(errors, []);
+      console.log("C10 Pages OK");
+      await Promise.race([call("Browser.close"), delay(1500)]);
+      return;
+    }
     if (process.env.NESTORY_TEST_PARAMETERS === "1") {
       await checkPurchaseParameters();
       return;
@@ -584,6 +1003,8 @@ async function main() {
     })()`);
     await call("Page.reload");
     await until(() => has("42 项费用"));
+    await click("总览");
+    await until(() => ev('!!document.querySelector(".home-recent")'));
     const metricValues = () =>
       ev(
         "[...document.querySelectorAll('.budget-metrics .stats button b, .home-numbers button:not(:first-child) b')].map(e=>e.textContent.trim())",
@@ -616,7 +1037,8 @@ async function main() {
     await click("总览");
     await click("施工记录");
     await until(()=>ev("!!document.querySelector('.construction-form,dialog[aria-label=选择施工阶段][open]')"));
-    await ev("document.querySelector('.construction-form [aria-label=取消],dialog[aria-label=选择施工阶段] [aria-label=关闭]')?.click()");
+    await ev("document.querySelector('.construction-form [aria-label=取消],dialog[aria-label=选择施工阶段][open] [aria-label=关闭]')?.click()");
+    await until(()=>ev("!document.querySelector('.construction-form,dialog[aria-label=选择施工阶段][open]')"));
     await click("总览");
     await click("新增采购");
     await until(()=>ev("!!document.querySelector('.mask')"));
@@ -746,7 +1168,7 @@ async function main() {
     );
     await ev("document.querySelectorAll('.expense')[16].click()");
     await checkWidths("drawer");
-    await ev("document.querySelector('[aria-label=关闭详情]').click()");
+    await ev("document.querySelector('.detail-back').click()");
     assert.ok(Math.abs((await ev("scrollY")) - y) < 3);
     await ev("document.querySelector('.dots').click()");
     await click("登记付款");
@@ -835,7 +1257,7 @@ async function main() {
     await setFlow("搜索资金流水", "test-flow-1");
     await ev("document.querySelector('.flow-list .expense').click()");
     await ev(
-      "document.querySelector('.flow-list dialog footer .void-action').click()",
+      "document.querySelector('.page-detail footer .void-action').click()",
     );
     await fill("原因", "隔离测试作废");
     await click("确认作废");
@@ -850,7 +1272,7 @@ async function main() {
     await setFlow("搜索资金流水", "demo-payment");
     await ev("document.querySelector('.flow-list .dots').click()");
     await ev(
-      "[...document.querySelectorAll('.flow-list dialog button')].find(e=>e.textContent.trim()==='退款').click()",
+      "[...document.querySelectorAll('.popup[open] button')].find(e=>e.textContent.trim()==='退款').click()",
     );
     assert.equal(
       await ev("document.querySelectorAll('.sheet select')[1].value"),
@@ -865,11 +1287,11 @@ async function main() {
     assert.ok(await has("+¥1.00"));
     await ev("document.querySelector('[aria-label=隐藏金额]').click()");
     await ev("document.querySelector('.flow-list .expense').click()");
-    assert.ok(await ev("!document.querySelector('.flow-list dialog footer')"));
+    assert.ok(await ev("!document.querySelector('.page-detail footer')"));
     assert.ok(
       await ev("!document.querySelector('.flow-list').innerText.includes('¥')"),
     );
-    await ev("document.querySelector('[aria-label=关闭流水详情]').click()");
+    await ev("document.querySelector('.detail-back').click()");
     await ev("document.querySelector('[aria-label=显示金额]').click()");
     await click("重置");
     await setFlow("流水分组方式", "按分类");
@@ -993,16 +1415,14 @@ async function main() {
       await themeShot(themeIds[n] + "-overview");
       await click("预算");
       await checkWidths("dark budget " + themeNames[n]);
+      const expectedBg = await ev("getComputedStyle(document.querySelector('.budget-content')).backgroundColor");
       await ev("document.querySelector('.expense').click()");
-      assert.ok(await ev("document.querySelector('dialog[open]')!==null"));
+      await until(() => ev("!!document.querySelector('.page-detail')"));
       const drawerBg = await ev(
-        "getComputedStyle(document.querySelector('dialog[open]')).backgroundColor",
-      );
-      const expectedBg = await ev(
-        "getComputedStyle(document.querySelector('.budget-content')).backgroundColor",
+        "getComputedStyle(document.querySelector('.page-detail')).backgroundColor",
       );
       assert.equal(drawerBg, expectedBg);
-      await ev("document.querySelector('[aria-label=关闭详情]').click()");
+      await ev("document.querySelector('.detail-back').click()");
       await themeShot(themeIds[n] + "-budget");
       if (n === 1) {
         await click("资金流水");
@@ -1010,11 +1430,11 @@ async function main() {
         await ev("document.querySelector('.flow-list .expense').click()");
         assert.equal(
           await ev(
-            "getComputedStyle(document.querySelector('.flow-list dialog[open]')).backgroundColor",
+            "getComputedStyle(document.querySelector('.page-detail')).backgroundColor",
           ),
           expectedBg,
         );
-        await ev("document.querySelector('[aria-label=关闭流水详情]').click()");
+        await ev("document.querySelector('.detail-back').click()");
         await click("记一笔");
         await fill("金额（元）", "-1");
         await click("确认付款");
@@ -1128,6 +1548,14 @@ async function main() {
   await fill("名称", "施工测试");
   await click("确认创建项目");
   await saved();
+  if (process.env.NESTORY_TEST_ROUTES === "1") { await checkRouting(); return; }
+  if (process.env.NESTORY_TEST_LOG_PHOTOS === "1") {
+    await checkPhotoScenario();
+    assert.deepEqual(errors, []);
+    console.log("C10 API OK");
+    await Promise.race([call("Browser.close"), delay(1500)]);
+    return;
+  }
   if (process.env.NESTORY_TEST_MODAL_SCROLL === "1") {
     await checkModalScroll();
     await Promise.race([call("Browser.close"), delay(1500)]);
@@ -1180,8 +1608,8 @@ async function main() {
   await until(() => ev("document.querySelectorAll('.flow-row').length===1"));
   assert.ok(await ev("document.querySelector('.flow-row .flow-kind').innerText === '付款'"));
   assert.equal(await ev("document.querySelector('.flow-row .badge')"), null);
-  await until(() => ev("!!document.querySelector('.flow-list dialog[open]')"));
-  await ev("document.querySelector('[aria-label=关闭流水详情]').click()");
+  await until(() => ev("!!document.querySelector('.page-detail')"));
+  await ev("document.querySelector('.detail-back').click()");
   const selectFlow = async (label, value) =>
     ev(`(()=>{const s=document.querySelector('[aria-label="'+${JSON.stringify(label)}+'"]');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
   assert.deepEqual(
@@ -1192,10 +1620,10 @@ async function main() {
   assert.equal(await ev("document.querySelectorAll('.flow-row').length"), 1);
   await checkWidths("history flow");
   await ev("document.querySelector('.flow-row .expense').click()");
-  const flowDetail = () => ev("document.querySelector('.flow-list dialog').innerText");
+  const flowDetail = () => ev("document.querySelector('.page-detail').innerText");
   assert.match(await flowDetail(), /付款金额[\s\S]*历史补录[\s\S]*统计截止日[\s\S]*2026\.01\.01/);
   await checkWidths("opening detail");
-  await ev("[...document.querySelectorAll('.flow-list dialog button')].find(b => b.textContent.trim() === '退款').click()");
+  await ev("[...document.querySelectorAll('.page-detail button')].find(b => b.textContent.trim() === '退款').click()");
   assert.ok(await ev("document.querySelectorAll('.sheet select')[1].value"));
   await fill("金额（元）", "1");
   await click("确认退款");
@@ -1205,11 +1633,11 @@ async function main() {
   assert.equal(await ev("document.querySelectorAll('.flow-row').length"), 1);
   await click("预算明细");
   await ev("document.querySelector('.expense').click()");
-  assert.equal(await ev("document.querySelector('.expense-list dialog').innerText.includes('历史补录')"), false);
-  assert.ok(await ev("[...document.querySelectorAll('.expense-list dialog .record')].some(x=>x.innerText.includes('付款') && x.innerText.includes('−¥5.00'))"));
+  assert.equal(await ev("document.querySelector('.page-detail').innerText.includes('历史补录')"), false);
+  assert.ok(await ev("[...document.querySelectorAll('.page-detail .record')].some(x=>x.innerText.includes('付款') && x.innerText.includes('−¥5.00'))"));
   assert.ok(await has("−¥5.00"));
-  await ev("document.querySelector('.expense-list dialog button[aria-label]')?.click()");
-  await until(() => ev("!document.querySelector('.expense-list dialog[open]')"));
+  await ev("document.querySelector('.detail-back')?.click()");
+  await until(() => ev("!document.querySelector('.page-detail')"));
   await click("记一笔");
   await fill("金额（元）", "10");
   const proofBytes =
@@ -1230,14 +1658,14 @@ async function main() {
   assert.match(await flowDetail(), /手动登记[\s\S]*流水日期/);
   assert.equal(
     await ev(
-      "(async()=>{const r=await fetch(document.querySelector('.flow-list dialog a').href);return btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())))})()",
+      "(async()=>{const r=await fetch(document.querySelector('.page-detail a').href);return btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())))})()",
     ),
     proofBytes,
   );
-  await ev("document.querySelector('[aria-label=关闭流水详情]').click()");
+  await ev("document.querySelector('.detail-back').click()");
   await ev("document.querySelector('.flow-row .dots').click()");
-  assert.ok(await ev("!!document.querySelector('.flow-list dialog a[rel]')"));
-  await ev("document.querySelector('.flow-list dialog .void-action').click()");
+  assert.ok(await ev("!!document.querySelector('.popup[open] a[rel]')"));
+  await ev("document.querySelector('.popup[open] .void-action').click()");
   await fill("原因", "隔离测试作废");
   await click("确认作废");
   await saved();
@@ -1376,6 +1804,7 @@ async function main() {
   await fill("实际进度 (%)", "75");
   await click("保存");
   await saved();
+  await until(() => has("实际进度：0% → 75%"));
   await click("返回阶段");
   await click("进行中");
   await checkWidths("construction timeline");
@@ -1389,19 +1818,7 @@ async function main() {
   assert.ok(await ev('document.querySelector(".construction-stage").innerText.includes("80%")'));
   await click("记日志");
   await fill("施工内容", "现场测试日志");
-  await ev(`(async()=>{
-    const input=document.querySelector(".mask input[type=file]");
-    const canvas=document.createElement("canvas");
-    const ctx=canvas.getContext("2d");
-    ctx.fillStyle="#31634e";
-    ctx.fillRect(0,0,300,150);
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve));
-    const dt=new DataTransfer();
-    dt.items.add(new File([blob],"test.png",{type:"image/png"}));
-    input.files=dt.files;
-    input.dispatchEvent(new Event("change"));
-  })()`);
-  await until(()=>has("已选择照片"));
+  await checkMultiPhotoDraft();
   await call("Network.enable");
   await call("Network.emulateNetworkConditions", {
     offline: true,
@@ -1423,12 +1840,23 @@ async function main() {
   });
   await ev('document.querySelector(".mask .primary").click(); document.querySelector(".mask .primary").click()');
   await saved();
-  assert.equal(await ev('document.querySelector(".activity button").innerText.trim()'),"日志 1");
+  assert.equal(await ev('document.querySelector(".activity button").innerText.trim()'),"日志 3");
   await ev('document.querySelector(".construction-stage").click()');
   await until(() => has("现场测试日志"));
-  await until(()=>ev('document.querySelector(".thumb")?.naturalWidth === 300'));
-  await checkWidths("construction log");
-  await ev('document.querySelector("[aria-label=更多操作]").click()');
+  await until(() => has("实际进度：75% → 80%"));
+  await checkSavedPhotos();
+  await click("返回阶段");
+  await ev('document.querySelector(".shortcuts .square").click()');
+  await click("新建验收");
+  await fill("验收模板","材料进场");
+  await until(()=>ev("document.querySelectorAll('.construction-form article').length===3"));
+  await fill("检查内容","自定义");
+  await fill("验收模板","安装与交付");
+  assert.equal(await ev("document.querySelectorAll('.construction-form article').length"),6);
+  await checkWidths("inspection template");
+  await ev("document.querySelector('.construction-form [aria-label=取消]').click()");
+  await saved();
+  await ev('document.querySelector(".shortcuts .square").click()');
   await click("新建验收");
   await fill("验收名称", "测试验收");
   await fill("检查内容", "测试检查项");
@@ -1436,6 +1864,7 @@ async function main() {
   await fill("结果说明", "需整改");
   await click("提交验收");
   await saved();
+  await ev('document.querySelector(".construction-stage").click()');
   await ev('document.querySelector(".work-tabs button:nth-child(2)").click()');
   await until(() => has("不通过 1"));
   await checkWidths("inspection summary");
@@ -1566,7 +1995,10 @@ async function main() {
   assert.equal(await has("数据管理"), false);
   assert.equal(await has(longName), false);
   await click("Nestory");
-  assert.equal(await ev("document.querySelector('header nav .on').textContent.trim()"), "施工");
+  await until(() => ev("document.querySelector('header nav .on').textContent.trim()==='施工'"));
+  await call("Page.navigate", { url: testUrl + "budget/flows" });
+  await until(() => ev('location.pathname==="/construction/stages" && document.querySelector("header nav .on")?.textContent.trim()==="施工"'));
+  assert.equal(await ev('!!document.querySelector(".budget-content")'), false);
   await click("我的");
   await click("退出登录");
   await until(() => has("欢迎回家"));

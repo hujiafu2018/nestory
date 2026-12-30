@@ -1,9 +1,10 @@
+import { makeRecord, recordMetadata, validateRecords } from "../records.mjs";
 import { summarize } from "../finance.mjs";
 import { today, offsetDay as stageDate } from "./businessDate.mjs";
 import { labels, transition } from "../progress.mjs";
 import { budgetRows } from "../budget-import.mjs";
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
-import { emptyConstruction, changeConstruction, inspectionStatus, parseConstructionPhoto } from "../construction.mjs";
+import { emptyConstruction, changeConstruction, inspectionStatus, parseConstructionPhoto, MAX_LOG_PHOTOS } from "../construction.mjs";
 export const DEMO_STORAGE_KEY = "nestory:pages-demo:v1";
 const uid = () => crypto.randomUUID();
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -161,9 +162,10 @@ function seed() {
   return { version: 1, projects: [p], receipts: {} };
 }
 function overview(p) {
-  const { proofs, constructionPhotos, id, ...data } = p;
+  const { proofs, constructionPhotos, records = [], id, ...data } = p;
   return {
     ...data,
+    records: records.map(recordMetadata),
     construction: p.construction || emptyConstruction(),
     projectId: id,
     ...summarize(p.expenses, p.entries, p.budget, money),
@@ -434,7 +436,7 @@ export function importOpening(storage, raw) {
     }
   }
   const change = b => {
-    const result = changeConstruction(p.construction, b, {uid, spaces: p.spaces});
+    const result = changeConstruction(p.construction, b, {uid, spaces: p.spaces, recordStatus: false});
     p.construction = result.state;
     return result.id;
   };
@@ -607,7 +609,18 @@ export function createDemoApi(storage, personal = false) {
           });
       } else if (type === "batches") {
         writeBatch(p, id, op, b, reason, rid);
-      } else if (type === "construction" && !id && method === "POST") {
+      } else if(type==="records" && !op && method==="POST"){
+        const list = p.records ||= [];
+        const row = makeRecord(b,rid,p.purchases,list);
+        if(id){
+          require(before?.kind==="供应商" && row.kind==="供应商","仅可编辑已有供应商");
+          Object.assign(before,row);
+        }else list.unshift(row);
+        after=recordMetadata(row);
+      } else if (type === "construction" && (!id || id === "log-photos") && !op && method === "POST") {
+        if (id === "log-photos")
+          require(["log", "attach-log-photos"].includes(b.action) && Array.isArray(b.photos) && b.photos.length > 0, "请至少添加一张照片");
+        else require(b.action !== "attach-log-photos", "演示接口不存在", 404);
         const change = changeConstruction(p.construction, b, {
           uid,
           spaces: p.spaces,
@@ -654,6 +667,11 @@ export function createDemoApi(storage, personal = false) {
       overview(savedProject); // Reject unsafe aggregates before committing the browser snapshot.
       persist(state);
       return result;
+    },
+    document(projectId,id){
+      const row=find(find(read().projects,projectId).records || [],id);
+      require(row.file,"文件不存在");
+      return row.file;
     },
     proof(projectId, batch) {
       const data = find(read().projects, projectId).proofs[batch];
@@ -783,6 +801,11 @@ function validateSite(p) {
     require(stages.has(log.stage), "日志阶段无效");
     spaceId(p, log.space);
     record(log);
+    if (log.photos !== undefined) {
+      require(Array.isArray(log.photos) && log.photos.length <= MAX_LOG_PHOTOS &&
+        new Set(log.photos).size === log.photos.length && (log.photos[0] || null) === log.photo &&
+        log.photos.every(id => typeof id === "string" && Object.hasOwn(p.constructionPhotos, id)), "施工照片引用无效或缺失");
+    }
   }
   for (const i of c.inspections) {
     require(stages.has(i.stage) && typeof i.submitted === "boolean" && i.items?.length, "验收记录无效");
@@ -842,6 +865,7 @@ export async function previewBackup(storage, text) {
     for (const obj of [p.proofs, p.constructionPhotos, p.construction])
       require(obj && typeof obj === "object" && !Array.isArray(obj), "备份结构错误");
     for(const k of Object.keys(emptyConstruction()))require(Array.isArray(p.construction[k]));
+    if (p.records !== undefined) validateRecords(p.records,p.purchases);
     validateRelations(p);
     validateSite(p);
     for(const x of p.expenses){

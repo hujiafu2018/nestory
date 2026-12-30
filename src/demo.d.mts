@@ -12,6 +12,7 @@ export function createDemoApi(
     key?: string,
     version?: number,
   ): Promise<any>;
+  document(projectId: string, id: string): string;
   proof(projectId: string, batch: string): string;
   constructionPhoto(projectId: string, id: string): string;
   reset(): void;

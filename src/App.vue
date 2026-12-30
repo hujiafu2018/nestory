@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { today } from "./businessDate.mjs";
-import { nextTick } from "vue";
+import { nextTick, defineAsyncComponent } from "vue";
+import { useDraft } from "./useDraft";
+const PlanList = defineAsyncComponent(() => import("./PlanList.vue"));
+const Insights = defineAsyncComponent(() => import("./Insights.vue"));
+const Records = defineAsyncComponent(() => import("./Records.vue"));
+
 import { purchaseStage, stages as purchaseStages } from "../progress.mjs";
 import { uuid } from "./uuid.mjs";
 import BudgetList from "./BudgetList.vue";
@@ -10,7 +15,7 @@ import type { Expense } from "./budgetView";
 import ProfileRow from "./ProfileRow.vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
 import Members from "./Members.vue";
-import DataPanel from "./DataPanel.vue";
+const DataPanel = defineAsyncComponent(() => import("./DataPanel.vue"));
 import {
   ArrowLeftRight,
   Moon,
@@ -35,6 +40,8 @@ import {
 import { apiUrl, assetUrl, deploymentError, demoMode } from "./deployment";
 import { createDemoApi, importOpening, PERSONAL_KEY } from "./demo.mjs";
 import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { routePath, routeView, detailPath, type DetailType } from "../routes.mjs";
 import {
   House,
   Wallet,
@@ -196,10 +203,14 @@ async function importFile() {
     busy.value = false;
   }
 }
+const route = useRoute(),
+  router = useRouter(),
+  currentView = computed(() => routeView(route.path));
 const csrf = ref(demoMode ? "pages-demo" : ""),
   pw = ref(""),
-  page = ref(0),
-  sub = ref("预算明细"),
+  page = computed(() => restricted.value && currentView.value.page < 3 ? 3 : currentView.value.page),
+  recordsOpen = computed(() => currentView.value.page === 2 && currentView.value.tab === "供应商与资料"),
+  sub = computed(() => currentView.value.page === 1 ? currentView.value.tab || "预算明细" : "预算明细"),
   spaceMode = ref(false);
 type Session = {
   csrf: string;
@@ -245,6 +256,11 @@ const projects = ref<Item[]>([]),
   err = ref(""),
   toast = ref(""),
   conflict = ref(false);
+const mayDismiss = useDraft(mode, () => [f.value, pending.value, proof.value]);
+function cancelForm() {
+  if (busy.value || !mayDismiss()) return;
+  mode.value = err.value = "";
+}
 const openingMode = "补录付款";
 const f = ref<Record<string, string>>({}),
   pending = ref(false),
@@ -347,25 +363,25 @@ const purchaseCounts = computed(() =>
   })),
 );
 async function visitPurchase(label = "", id = "") {
-  go(2);
+  if (id) return navigateDetail("purchase", id);
+  if (!(await go(2))) return;
   await nextTick();
-  if (id) purchasePage.value?.show(id);
-  else purchasePage.value?.filterStage(label);
+  purchasePage.value?.filterStage(label);
 }
 async function visitFlow(entry?: Entry) {
-  go(1, "资金流水");
+  if (entry) return navigateDetail("flow", entry.id);
+  if (!(await go(1, "资金流水"))) return;
   await nextTick();
-  if (entry) flowPage.value?.show(entry);
-  else flowPage.value?.pending();
+  flowPage.value?.pending();
 }
 async function quickAction(action: string) {
   if (moreMenu.value) moreMenu.value.open = false;
   if (action === "新增采购") {
-    go(2);
+    if (!(await go(2))) return;
     await nextTick();
     purchasePage.value?.addPurchase();
   } else if (action === "施工记录") {
-    goConstruction();
+    if (!(await goConstruction())) return;
     await nextTick();
     sitePage.value?.record();
   } else open(action);
@@ -386,7 +402,7 @@ const homeTasks = computed(() => {
     urgent: boolean;
   }[] = [];
   const data = s.value;
-  if (!data) return rows;
+  if (!data || data.permission?.finance === false) return rows;
   const add = (title: string, hint: string, run: () => void, urgent = false) =>
     rows.push({ title, hint, run, urgent });
   const date = today();
@@ -413,8 +429,9 @@ const homeTasks = computed(() => {
       () => goConstruction("整改"),
       true,
     );
-  if (data.entries.some((e) => e.state === "pending"))
-    add("有待确认流水", "去核对", () => visitFlow());
+  const pendingCount = data.entries.filter((e) => e.state === "pending").length;
+  if (pendingCount)
+    add(pendingCount + " 笔待确认流水", "去核对", () => visitFlow());
   if (summary?.inspections)
     add(summary.inspections + " 场未完成验收", "查看验收", () =>
       goConstruction("验收"),
@@ -441,10 +458,9 @@ const homeTasks = computed(() => {
   plans.value.filter((p) => p.day >= date).forEach(payment);
   return rows;
 });
-const constructionTab = ref("阶段");
+const constructionTab = computed(() => currentView.value.page === 3 ? currentView.value.tab || "阶段" : "阶段");
 function goConstruction(tab = "阶段") {
-  constructionTab.value = tab;
-  go(3);
+  return go(3, tab);
 }
 
 let seq = 0,
@@ -460,6 +476,11 @@ async function refreshSaved(id?: string) {
     err.value = "已保存，但数据刷新失败。请重新加载，无需再次提交。";
   return false;
 }
+function savedFeedback() {
+  toast.value = "已保存";
+  clearTimeout(timer);
+  timer = window.setTimeout(() => (toast.value = ""), 1600);
+}
 async function sendPurchase(
   path: string,
   body: unknown,
@@ -469,7 +490,7 @@ async function sendPurchase(
   const id = s.value!.projectId;
   seq++;
   const result = await api("projects/" + id + "/" + path, body, "POST", k, rev);
-  await refreshSaved(id);
+  if (await refreshSaved(id)) savedFeedback();
   return result.id as string;
 }
 async function api(
@@ -504,6 +525,9 @@ async function api(
   }
   const result = await r.json();
   if (!r.ok) {
+    if (path.endsWith("/construction/log-photos") &&
+        ((r.status === 404 && result.message === "路径错误") || r.status === 413))
+      throw Error("照片未保存：当前后端版本可能未更新或请求过大。请重启 Nestory 服务后重试，已选照片仍保留。");
     if (
       r.status === 404 &&
       path.endsWith("/progress") &&
@@ -524,7 +548,6 @@ async function api(
       pendingRefresh.value = undefined;
       identity.value = { csrf: "" };
       editing.value = false;
-      page.value = 0;
       if (csrf.value) err.value = "登录已失效，请重新登录";
       csrf.value = "";
       showPassword.value = false;
@@ -541,7 +564,14 @@ function error(e: unknown) {
       ? "网络连接中断，请重试"
       : String((e as Error).message);
 }
+async function selectProject(event: Event) {
+  const control = event.target as HTMLSelectElement;
+  const id = control.value;
+  control.value = s.value?.projectId || "";
+  await switchProject(id);
+}
 async function switchProject(id: string) {
+  if (!leaveQuote()) return;
   if (!(await load(id))) return;
   go(restricted.value ? 3 : 0);
 }
@@ -552,12 +582,9 @@ async function load(id = pendingRefresh.value) {
       ? undefined
       : await api("session");
     const list: (Item & { revision: number })[] = await api("projects");
-    const next =
-      list.find(
-        (x) =>
-          x.id ===
-          (id || s.value?.projectId || localStorage.getItem(activeProjectKey)),
-      ) || list[0];
+    const preferred = s.value?.projectId || localStorage.getItem(activeProjectKey);
+    const next = list.find(x => x.id === (id || currentView.value.projectId || preferred)) ||
+      list.find(x => x.id === preferred) || list[0];
     const snap =
       next &&
       next.id === s.value?.projectId &&
@@ -585,7 +612,6 @@ async function load(id = pendingRefresh.value) {
       spaceMode.value = false;
       editing.value = false;
       mode.value = "";
-      constructionTab.value = "阶段";
     }
     projects.value = list;
     s.value =
@@ -599,10 +625,15 @@ async function load(id = pendingRefresh.value) {
             ...snap,
           }
         : snap;
-    if (restricted.value && page.value < 3) page.value = 3;
+    if (restricted.value && currentView.value.page < 3)
+      await router.replace(routePath(3));
+    if (currentView.value.page === 4 && currentView.value.tab) {
+      if (!profileAllowed(currentView.value.tab)) await router.replace(routePath(4));
+      else syncProfilePanel();
+    }
+    if (recordsOpen.value && role.value !== "owner") await router.replace(routePath(2));
     if (!snap) {
       panel.value = "";
-      page.value = 0;
     }
     if (next) localStorage.setItem(activeProjectKey, next.id);
     pendingRefresh.value = undefined;
@@ -671,13 +702,17 @@ watch(
 );
 function closePanel() {
   if (mode.value) {
-    if (!busy.value) {
-      mode.value = "";
-      err.value = "";
-    }
+    cancelForm();
     return;
   }
-  panel.value = "";
+  if (
+    panel.value === "编辑昵称" &&
+    nicknameInput.value !== nickname.value &&
+    !confirm("确定放弃昵称修改吗？")
+  )
+    return;
+  if (currentView.value.page === 4 && currentView.value.tab) void returnTo(routePath(4));
+  else panel.value = "";
 }
 function saveName() {
   try {
@@ -705,7 +740,9 @@ async function logout() {
   authBusy.value = true;
   try {
     await api("logout", {});
-    reload();
+    // Explicit logout ends the account's navigation session as well. An
+    // unauthenticated deep link can still be opened directly before login.
+    location.replace(import.meta.env.BASE_URL);
   } catch (e) {
     error(e);
   } finally {
@@ -870,14 +907,116 @@ function viewConstructionPhoto(id: string) {
   if (demo) viewDemoProof(id, true);
   else window.open(constructionPhotoUrl(id), "_blank", "noopener,noreferrer");
 }
-function go(i: number, t = "预算明细") {
+const insightsPanel = ref<InstanceType<typeof Insights>>();
+function leaveQuote() {
+  return insightsPanel.value?.confirmLeave() ?? true;
+}
+function mayNavigate() {
+  if (dataPanel.value?.busy || (mode.value && (busy.value || !mayDismiss()))) return false;
+  // A child form owns its draft and may be submitting. Stay on that page
+  // until its existing save/cancel flow has resolved it.
+  if (editing.value) {
+    window.alert("请先保存或取消当前编辑，再切换页面。");
+    return false;
+  }
+  if (panel.value === "编辑昵称" && nicknameInput.value !== nickname.value &&
+      !confirm("确定放弃昵称修改吗？")) return false;
+  return leaveQuote();
+}
+function profileAllowed(tab: string) {
+  if (tab === "空间管理") return role.value === "owner" || role.value === "manager";
+  if (tab === "预算分类") return !restricted.value && (role.value === "owner" || role.value === "manager");
+  if (tab === "成员与权限") return !legacySession.value && !demoMode && s.value?.permission?.role === "owner";
+  if (tab === "预算表导入导出") return !legacySession.value && role.value === "owner";
+  if (tab === "备份与恢复") return (!legacySession.value && role.value === "owner") || !!identity.value.archive?.enabled;
+  if (tab === "操作记录") return role.value === "owner";
+  return ["切换项目", "外观与显示"].includes(tab);
+}
+function syncProfilePanel() {
+  const tab = currentView.value.page === 4 ? currentView.value.tab : undefined;
+  if (tab && tab !== "成员与权限" && s.value && profileAllowed(tab))
+    panel.value = tab as typeof panel.value;
+}
+function resetNavigationUi(scroll = true) {
   panel.value = "";
+  mode.value = "";
   editing.value = false;
-  page.value = i;
-  if (i !== 3) constructionTab.value = "阶段";
-  sub.value = t;
   spaceMode.value = false;
-  window.scrollTo(0, 0);
+  if (scroll) window.scrollTo(0, 0);
+  syncProfilePanel();
+}
+const removeNavigationGuard = router.beforeEach((to, from) => {
+  const target = routeView(to.path);
+  const differentProject = target.projectId && target.projectId !== s.value?.projectId && projects.value.some(p => p.id === target.projectId);
+  if (restricted.value) {
+    if (target.page < 3 && !differentProject) return { path: routePath(3), replace: true };
+    // A newly restricted project must not keep the previous finance screen.
+    if (routeView(from.path).page < 3) return true;
+  }
+  if (target.page === 4 && target.tab && s.value && !profileAllowed(target.tab))
+    return { path: routePath(4), replace: true };
+  if (target.page === 2 && target.tab === "供应商与资料" && s.value && role.value !== "owner")
+    return { path: routePath(2), replace: true };
+  return mayNavigate();
+});
+const removeNavigationHook = router.afterEach((to, from, failure) => {
+  if (failure || to.path === from.path) return;
+  const target = routeView(to.path), source = routeView(from.path);
+  const sameSection = target.page === source.page && (target.detailId || source.detailId || target.page === 4);
+  resetNavigationUi(!sameSection);
+  if (target.projectId && s.value && target.projectId !== s.value.projectId && projects.value.some(p => p.id === target.projectId)) void load();
+});
+onBeforeUnmount(() => {
+  removeNavigationGuard();
+  removeNavigationHook();
+});
+async function navigatePath(target: string) {
+  if (route.path === target) {
+    if (!mayNavigate()) return false;
+    resetNavigationUi();
+  } else if (await router.push(target)) return false;
+  await nextTick();
+  return true;
+}
+function go(i: number, t?: string) {
+  return navigatePath(routePath(restricted.value && i < 3 ? 3 : i, t));
+}
+async function returnTo(base: string) {
+  if (route.path === base) return true;
+  if (router.options.history.state.back === base) {
+    return await new Promise<boolean>(resolve => {
+      const off = router.afterEach((to, _from, failure) => { off(); resolve(!failure && to.path === base); });
+      router.back();
+    });
+  }
+  const failure = await router.replace(base);
+  await nextTick();
+  return !failure;
+}
+const detailMatches = computed(() => !currentView.value.projectId || currentView.value.projectId === s.value?.projectId);
+function activeDetail(type: DetailType) {
+  return currentView.value.detailType === type ? currentView.value.detailId || "" : "";
+}
+function navigateDetail(type: DetailType, id: string, tab?: string) {
+  if (!id) return returnTo(currentView.value.basePath || routePath(page.value, currentView.value.tab));
+  if (!s.value) return Promise.resolve(false);
+  return navigatePath(detailPath(type, s.value.projectId, id, tab));
+}
+function navigateExpense(id: string) { return navigateDetail("expense", id, sub.value); }
+function navigateFlow(id: string) { return navigateDetail("flow", id); }
+function navigatePurchase(id: string) { return navigateDetail("purchase", id); }
+function navigateStage(id: string, tab: string) {
+  return id ? navigateDetail("stage", id, tab) : returnTo(routePath(3, tab));
+}
+function openProfile(tab: string) { return go(4, tab); }
+async function switchProfileProject(id: string) {
+  if (await load(id)) await returnTo(routePath(4));
+}
+async function goSpaceView() {
+  if (await go(1)) spaceMode.value = true;
+}
+async function goBudgetCategory() {
+  if (await go(1)) open("分类");
 }
 const moreMenu = ref<HTMLDetailsElement>();
 function dismissMore(event: Event) {
@@ -1019,9 +1158,7 @@ async function save() {
     proof.value = "";
     if (!(await refreshSaved(result.projectId))) return;
     if (m === "创建项目" && !restricted.value) go(0);
-    toast.value = "已保存";
-    clearTimeout(timer);
-    timer = window.setTimeout(() => (toast.value = ""), 1600);
+    savedFeedback();
   } catch (e) {
     error(e);
   } finally {
@@ -1068,8 +1205,10 @@ const transaction = computed(() =>
             v-if="!restricted"
             :aria-label="hide ? '显示金额' : '隐藏金额'"
             @click="
-              hide = !hide;
-              prefs();
+              if (leaveQuote()) {
+                hide = !hide;
+                prefs();
+              }
             "
           >
             <component :is="hide ? EyeOff : Eye" />
@@ -1122,7 +1261,7 @@ const transaction = computed(() =>
           </div>
         </div>
       </section>
-      <p class="warn" v-if="err && !mode && csrf">
+      <p class="warn" role="alert" v-if="err && !mode && csrf">
         {{ err }} <button v-if="csrf" @click="load()">重新加载</button>
       </p>
       <p v-if="initializing">
@@ -1265,7 +1404,7 @@ const transaction = computed(() =>
         </article>
       </div>
       <template v-else-if="s">
-        <div class="row title">
+        <div v-if="!currentView.detailId" class="row title">
           <h1 v-if="page || projects.length <= 1">
             {{ page ? tabs[page] : s.name }}
           </h1>
@@ -1273,13 +1412,12 @@ const transaction = computed(() =>
             v-if="page !== 4 && (page || projects.length > 1)"
             aria-label="切换项目"
             :value="s.projectId"
-            @change="switchProject(($event.target as HTMLSelectElement).value)"
+            @change="selectProject($event)"
           >
             <option v-for="p in projects" :value="p.id">{{ p.name }}</option>
           </select>
         </div>
-        <div class="grid" :class="{ budgetPage: page === 1 }"
-        >
+        <div class="grid" :class="{ budgetPage: page === 1 }">
           <template v-if="!page">
             <section class="hero">
               <div>
@@ -1304,10 +1442,7 @@ const transaction = computed(() =>
                     查看施工进度 <ChevronRight />
                   </button>
                   <button
-                    @click="
-                      go(1);
-                      spaceMode = true;
-                    "
+                    @click="goSpaceView"
                   >
                     空间视图 <ArrowUpRight />
                   </button>
@@ -1319,7 +1454,15 @@ const transaction = computed(() =>
               :class="{ compact: !homeTasks.length }"
             >
               <div class="row">
-                <h2>待处理事项</h2>
+                <h2>
+                  待处理事项
+                  <small class="danger" v-if="homeTasks.some((t) => t.urgent)"
+                    >{{
+                      homeTasks.filter((t) => t.urgent).length
+                    }}
+                    项紧急</small
+                  >
+                </h2>
                 <span v-if="!homeTasks.length"><Check />暂无待处理事项</span>
                 <button
                   v-if="homeTasks.length > 3"
@@ -1338,6 +1481,7 @@ const transaction = computed(() =>
                 )"
                 :key="i"
                 class="line"
+                :class="{ urgent: task.urgent }"
                 @click="task.run()"
               >
                 <span>{{ task.title }}</span><small
@@ -1355,7 +1499,14 @@ const transaction = computed(() =>
                 <span v-else>总预算 {{ fmt(s.budget) }}</span>
               </div>
               <div class="home-numbers">
-                <button @click="go(1)">
+                <button
+                  @click="
+                    go(
+                      1,
+                      !hide && (s.remaining ?? 0) < 0 ? '费用分析' : '预算明细',
+                    )
+                  "
+                >
                   <span
                     >{{ s.incomplete ? "结余上限 · 估算待补全" : "剩余预算" }}
                     <em v-if="!hide && (s.remaining ?? 0) < 0" class="danger"
@@ -1472,7 +1623,7 @@ const transaction = computed(() =>
               </button>
             </section>
           </template>
-          <section v-if="page === 1" class="budget-top">
+          <section v-if="page === 1" v-show="!currentView.detailId" class="budget-top">
             <div class="card budget-metrics">
               <div class="row">
                 <strong>{{
@@ -1560,8 +1711,8 @@ const transaction = computed(() =>
               </div>
             </details>
           </section>
-          <section class="card budget-content" v-if="page === 1">
-            <div class="scroll">
+          <section :class="currentView.detailId ? 'budget-detail-content' : 'card budget-content'" v-if="page === 1">
+            <div v-show="!currentView.detailId" class="scroll">
               <button
                 v-for="t in [
                   '预算明细',
@@ -1569,9 +1720,11 @@ const transaction = computed(() =>
                   '付款计划',
                   '待付',
                   '待核对',
+                  '费用分析',
+                  '报价核验',
                 ]"
                 :class="{ on: sub === t }"
-                @click="sub = t"
+                @click="sub !== t && go(1, t)"
               >
                 {{ t }}
               </button>
@@ -1585,6 +1738,9 @@ const transaction = computed(() =>
               :hide="hide"
               :preference="activeProjectKey"
               :demo="demoMode"
+              :detail-id="activeDetail('flow')"
+              :detail-matches="detailMatches"
+              :navigate-detail="navigateFlow"
               :proof-href="
                 (batch) =>
                   apiUrl('projects/' + s!.projectId + '/proofs/' + batch)
@@ -1593,25 +1749,29 @@ const transaction = computed(() =>
               @proof="viewDemoProof"
               @add="open('付款')"
             />
-            <template v-else-if="sub === '付款计划'"
-              ><p>计划仅作提醒，登记付款后请单独关闭提醒。</p>
-              <div class="line" v-for="p in plans">
-                <span
-                  >{{ exp(p.expense)?.name }} · {{ fmt(p.amount)
-                  }}<small>{{ p.day }}</small></span
-                ><button
-                  @click="
-                    open('关闭计划');
-                    f.id = p.id;
-                  "
-                >
-                  关闭计划
-                </button>
-              </div>
-              <button @click="open('付款计划')">
-                <Plus />添加计划
-              </button></template
-            >
+            <PlanList
+              v-else-if="sub === '付款计划'"
+              :key="s.projectId"
+              :plans="plans"
+              :expenses="s.expenses"
+              :fmt="fmt"
+              :hide="hide"
+              @add="open('付款计划')"
+              @close="
+                open('关闭计划');
+                f.id = $event;
+              "
+            />
+            <Insights
+              ref="insightsPanel"
+              v-else-if="sub === '费用分析' || sub === '报价核验'"
+              :key="s.projectId"
+              :s="s"
+              :hide="hide"
+              :quote="sub === '报价核验'"
+              :fmt="fmt"
+              :cents="cents"
+            />
             <BudgetList
               v-else
               :key="s.projectId"
@@ -1622,35 +1782,67 @@ const transaction = computed(() =>
               :preference="activeProjectKey"
               :by-space="spaceMode"
               :owner="role === 'owner'"
+              :detail-id="activeDetail('expense')"
+              :detail-matches="detailMatches"
+              :navigate-detail="navigateExpense"
               @action="open"
             />
           </section>
+          <div
+            v-if="page === 2 && role === 'owner' && !currentView.detailId"
+            class="workspace-switch scroll"
+          >
+            <button :class="{ on: !recordsOpen }" @click="go(2)">
+              采购清单
+            </button>
+            <button :class="{ on: recordsOpen }" @click="go(2, '供应商与资料')">
+              供应商与资料
+            </button>
+          </div>
+          <Records
+            v-if="page === 2 && role === 'owner' && recordsOpen && !hide"
+            :s="s"
+            :key="s.projectId"
+            :demo="demo"
+            :refresh="() => load()"
+            :send="sendPurchase"
+            @editing="editing = $event"
+            @open="visitPurchase('', $event)"
+          />
+          <p class="card" v-if="page === 2 && recordsOpen && hide">
+            请先显示金额，再管理供应商与资料。
+          </p>
           <Purchases
             ref="purchasePage"
             v-if="page === 2"
+            v-show="!recordsOpen"
             :key="s.projectId"
             :s="s"
             :leaf="leaf"
             :hide="hide"
+            :detail-id="activeDetail('purchase')"
+            :detail-matches="detailMatches"
+            :navigate-detail="navigatePurchase"
             :fmt="fmt"
             :cents="cents"
             :send="sendPurchase"
             @editing="editing = $event"
-            @budget="
-              go(1);
-              open('分类');
-            "
+            @budget="goBudgetCategory"
             :refresh="() => load()"
           />
           <Construction
             ref="sitePage"
             v-if="page === 3"
-            :key="s.projectId + constructionTab"
+            :key="s.projectId"
             :readonly="role === 'viewer'"
             :c="s.construction"
             :spaces="s.spaces"
             :revision="s.revision"
             :initial-tab="constructionTab"
+            :navigate-tab="goConstruction"
+            :stage-id="activeDetail('stage')"
+            :detail-matches="detailMatches"
+            :navigate-stage="navigateStage"
             :send="sendPurchase"
             :view-photo="viewConstructionPhoto"
             :photo-url="constructionPhotoUrl"
@@ -1685,7 +1877,7 @@ const transaction = computed(() =>
             <section class="card profile-project">
               <div class="row">
                 <h2>{{ s.name }}</h2>
-                <button @click="panel = '切换项目'">
+                <button @click="openProfile('切换项目')">
                   <ArrowLeftRight />切换项目
                 </button>
               </div>
@@ -1737,14 +1929,14 @@ const transaction = computed(() =>
                 :icon="House"
                 label="空间管理"
                 :hint="s.spaces.length + ' 个空间'"
-                @click="panel = '空间管理'"
+                @click="openProfile('空间管理')"
               />
               <ProfileRow
                 v-if="!restricted"
                 :icon="Tags"
                 label="预算分类"
                 :hint="s.categories.length + ' 个分类'"
-                @click="panel = '预算分类'"
+                @click="openProfile('预算分类')"
               />
               <Members
                 v-if="
@@ -1754,7 +1946,14 @@ const transaction = computed(() =>
                 :id="s.projectId"
                 :revision="s.revision"
                 :api="api"
-                :refresh="async () => { await refreshSaved(s?.projectId); }"
+                :opened="currentView.tab === '成员与权限'"
+                :navigate="(opened) => opened ? openProfile('成员与权限') : returnTo(routePath(4))"
+                @editing="editing = $event"
+                :refresh="
+                  async () => {
+                    await refreshSaved(s?.projectId);
+                  }
+                "
               />
             </section>
             <section
@@ -1767,7 +1966,7 @@ const transaction = computed(() =>
                 :icon="FileSpreadsheet"
                 label="预算表导入导出"
                 hint="Excel"
-                @click="panel = '预算表导入导出'"
+                @click="openProfile('预算表导入导出')"
               />
               <ProfileRow
                 v-if="
@@ -1776,7 +1975,7 @@ const transaction = computed(() =>
                 "
                 :icon="DatabaseBackup"
                 label="备份与恢复"
-                @click="panel = '备份与恢复'"
+                @click="openProfile('备份与恢复')"
               >
                 <strong class="danger" v-if="identity.archive?.failed"
                   >备份未完成</strong
@@ -1793,7 +1992,7 @@ const transaction = computed(() =>
                 v-if="role === 'owner'"
                 :icon="History"
                 label="操作记录"
-                @click="panel = '操作记录'"
+                @click="openProfile('操作记录')"
               />
             </section>
             <section class="card profile-group profile-prefs">
@@ -1802,7 +2001,7 @@ const transaction = computed(() =>
                 <ProfileRow
                   :icon="Palette"
                   label="外观与显示"
-                  @click="panel = '外观与显示'"
+                  @click="openProfile('外观与显示')"
                 >
                   <i class="swatch" :style="{ background: 'var(--accent)' }"></i
                   >{{ themes[theme].name }} · {{ modeName }}
@@ -1848,7 +2047,7 @@ const transaction = computed(() =>
                     placeholder="留空恢复默认称呼"
                 /></label>
                 <div class="row">
-                  <button type="button" @click="panel = ''">取消</button
+                  <button type="button" @click="closePanel">取消</button
                   ><button>保存昵称</button>
                 </div>
               </form>
@@ -1858,7 +2057,7 @@ const transaction = computed(() =>
                   :key="p.id"
                   class="line"
                   :disabled="p.id === s.projectId"
-                  @click="load(p.id)"
+                  @click="switchProfileProject(p.id)"
                 >
                   {{ p.name }}<Check v-if="p.id === s.projectId" /><ChevronRight
                     v-else
@@ -2008,7 +2207,7 @@ const transaction = computed(() =>
       to="#profile-overlay"
       :disabled="!panel || page !== 4"
     >
-      <div class="mask">
+      <div class="mask" @keydown.esc="cancelForm">
         <form class="sheet" @submit.prevent="save">
           <div class="row">
             <h2>
@@ -2024,10 +2223,7 @@ const transaction = computed(() =>
               type="button"
               aria-label="取消"
               :disabled="busy"
-              @click="
-                mode = '';
-                err = '';
-              "
+              @click="cancelForm"
             >
               <X />
             </button>
@@ -2156,7 +2352,7 @@ const transaction = computed(() =>
             <p v-if="mode === '作废'">
               将作废整批流水并重新计算余额，历史记录会保留。
             </p>
-            <p v-if="err" class="warn">{{ err }}</p>
+            <p v-if="err" class="warn" role="alert">{{ err }}</p>
             <button type="button" v-if="conflict" @click="load()">
               刷新并保留输入
             </button>
@@ -2175,6 +2371,6 @@ const transaction = computed(() =>
         </form>
       </div>
     </Teleport>
-    <div class="toast" v-if="toast && !panel">{{ toast }}</div>
+    <div role="status" class="toast" v-if="toast && !panel">{{ toast }}</div>
   </div>
 </template>

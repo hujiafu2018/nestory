@@ -1,0 +1,184 @@
+.workspace-switch,
+.records {
+  grid-column: 1/-1;
+  min-width: 0;
+}
+.workspace-switch {
+  display: flex;
+  gap: 6px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  padding: 5px;
+  border-radius: 16px;
+  width: fit-content;
+}
+.workspace-switch button {
+  padding: 9px 16px;
+}
+.workspace-switch .on {
+  background: var(--soft);
+  color: var(--accent);
+}
+.insights,
+.records {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.insights {
+  padding: 18px 0 8px;
+}
+.insights .row,
+.records .row,
+.overview .home-money .warn {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.insights .record,
+.records details.record {
+  padding: 16px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+.insights h2,
+.records h2 {
+  margin: 0;
+}
+.insights .record + h2 {
+  margin-top: 24px;
+}
+.insights .row strong,
+.insights .row b {
+  min-width: 0;
+}
+.insights .meter {
+  height: 8px;
+  border-radius: 8px;
+  background: var(--soft);
+  margin: 10px 0;
+  overflow: hidden;
+}
+.insights .meter i {
+  height: 100%;
+  background: var(--accent);
+  display: block;
+  border-radius: inherit;
+}
+.insights .meter .negative {
+  background: var(--muted);
+}
+.trend,
+.record-tools {
+  display: grid;
+  grid-template-columns: auto minmax(28px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.trend b {
+  max-width: 40vw;
+}
+.record-tools {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.record-tools > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.records summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.records .scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+.records .scroll button {
+  flex: none;
+}
+.insights textarea,
+.records textarea {
+  width: 100%;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.55;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.insights .actions {
+  margin: 10px 0;
+}
+.insights input[hidden] {
+  display: none;
+}
+.insights .actions + small {
+  display: block;
+  margin-bottom: 14px;
+}
+.home-tasks .line.urgent {
+  border-inline-start: 3px solid var(--danger);
+  padding-inline-start: 10px;
+}
+.home-tasks h2 small {
+  font-size: 12px;
+  white-space: nowrap;
+}
+form label:has(> :required:not([type="hidden"]))::before {
+  content: "*";
+  color: var(--danger);
+  margin-right: 4px;
+}
+form :is(input, select, textarea):user-invalid {
+  border-color: var(--danger);
+  outline-color: var(--danger);
+}
+form .warn {
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+}
+form button:disabled {
+  cursor: not-allowed;
+}
+@media (max-width: 800px) {
+  .workspace-switch {
+    width: 100%;
+  }
+  .workspace-switch button {
+    flex: 1;
+  }
+  .insights .row small {
+    font-size: 12px;
+  }
+  .insights .row strong {
+    font-size: 14px;
+  }
+  .record-tools {
+    gap: 6px;
+  }
+  .records input[type="file"] {
+    max-width: 100%;
+  }
+}
+
+.insights .meter.offset {
+  position: relative;
+}
+.insights .offset i {
+  position: absolute;
+}
+.insights .offset:after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: var(--muted);
+}
+.insights .scroll {
+  margin-top: 12px;
+}

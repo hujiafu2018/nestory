@@ -1,3 +1,4 @@
+import { recordsMigration, makeRecord, recordMetadata } from "./records.mjs";
 import { summarize } from "./finance.mjs";
 import { budgetRows } from "./budget-import.mjs";
 import { migration, purchase } from "./purchase.mjs";
@@ -57,6 +58,8 @@ export function ledger(file) {
   if (!all("pragma table_info(purchases)").some(c => c.name === "progress"))
     db.exec("ALTER TABLE purchases ADD COLUMN progress TEXT");
   db.exec(constructionMigration);
+  db.exec(recordsMigration);
+  const records = p => all("select metadata from project_records where p=? order by rowid desc",p).map(r=>JSON.parse(r.metadata));
   db.exec(`CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,identifier TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL,needs_password INTEGER NOT NULL DEFAULT 0) STRICT;
  CREATE TABLE IF NOT EXISTS members(p TEXT REFERENCES projects(id),user TEXT REFERENCES accounts(id),role TEXT NOT NULL,finance INTEGER NOT NULL,accepted INTEGER NOT NULL,PRIMARY KEY(p,user)) STRICT;`);
   const columns = all("pragma table_info(accounts)").map((c) => c.name);
@@ -188,6 +191,7 @@ export function ledger(file) {
       name, projectId: p, permission, revision, budget,
       ...summarize(rows("expenses"), entries, budget, money),
       entries,
+      records: permission.role === "owner" ? records(p) : [],
       purchases: rows("purchases"),
       offers: rows("offers").map(({ details, ...o }) => ({
         ...o,
@@ -385,7 +389,19 @@ export function ledger(file) {
             ...fields,
             fields[3],
           );
-      } else if (t === "construction" && !id && method === "POST") {
+      } else if (t === "records" && !op && method === "POST") {
+        const list=records(p);
+        if(id){
+          before=list.find(x=>x.id===id);
+          check(before?.kind==="供应商" && b.kind==="供应商","仅可编辑已有供应商");
+        }
+        const row=makeRecord(b,rid,all("select id from purchases where p=?",p),list);
+        after=recordMetadata(row);
+        run("insert into project_records values(?,?,?,?) on conflict(p,id) do update set metadata=excluded.metadata",p,rid,JSON.stringify(after),row.file?Buffer.from(row.file.split(",")[1],"base64"):null);
+      } else if (t === "construction" && (!id || id === "log-photos") && !op && method === "POST") {
+        if (id === "log-photos")
+          check(["log", "attach-log-photos"].includes(b.action) && Array.isArray(b.photos) && b.photos.length > 0, "请至少添加一张照片");
+        else check(b.action !== "attach-log-photos", "路径错误", 404);
         const change = changeConstruction(construction(p), b, {
           uid: uuid,
           spaces: all("select id from spaces where p=?", p),
@@ -643,6 +659,12 @@ export function ledger(file) {
         a,
         a,
       ),
+    document(a,p,id){
+      check(access(a,p).role==="owner","仅项目所有者可下载资料",403);
+      const f=get("select content,metadata from project_records where p=? and id=?",p,id);
+      check(f?.content,"未找到资料",404);
+      return {data:f.content,mime:JSON.parse(f.metadata).mime};
+    },
     proof(a, p, id) {
       check(access(a, p).finance, "无权查看财务凭证", 403);
       const f = get("select * from proofs where p=? and batch=?", p, id);

@@ -6,6 +6,9 @@ export type StageStatus =
   | "completed"
   | "cancelled"
   | "na";
+export const stageStatuses: Record<StageStatus, string>;
+export const MAX_LOG_PHOTOS: number;
+export const MAX_CONSTRUCTION_PHOTO_BYTES: number;
 export type Stage = {
   id: string;
   name: string;
@@ -65,6 +68,7 @@ export type ConstructionState = {
     content: string;
     space: string | null;
     photo: string | null;
+    photos?: string[];
     progress: number | null;
   }[];
   inspections: Inspection[];

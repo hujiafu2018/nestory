@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import DetailBack from "./DetailBack.vue";
+import { useDraft } from "./useDraft";
 import { uuid } from "./uuid.mjs";
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, watch } from "vue";
 import {
   Plus,
   ChevronRight,
@@ -19,6 +21,8 @@ import {
 import {
   constructionSummary,
   inspectionStatus,
+  MAX_LOG_PHOTOS,
+  MAX_CONSTRUCTION_PHOTO_BYTES,
   type ConstructionState,
   type Stage,
   type StageStatus,
@@ -44,6 +48,10 @@ const props = defineProps<{
   spaces: { id: string; name: string }[];
   revision: number;
   initialTab?: string;
+  navigateTab?: (tab: string) => Promise<boolean>;
+  stageId?: string;
+  detailMatches?: boolean;
+  navigateStage: (id: string, tab: string) => Promise<boolean>;
   send: (
     path: string,
     body: unknown,
@@ -69,9 +77,9 @@ const resultLabels = {
 };
 const tabs = ["阶段", "验收", "整改"];
 const tab = ref(props.initialTab || "阶段");
-const selected = ref("");
+const selected = computed(() => props.stageId || "");
 const stage = computed(() =>
-  props.c.stages.find((s) => s.id === selected.value),
+  props.detailMatches !== false ? props.c.stages.find((s) => s.id === selected.value) : undefined,
 );
 const summary = computed(() => constructionSummary(props.c));
 const activity = computed(() => stageActivity(props.c));
@@ -214,9 +222,32 @@ const logs = computed(() =>
 const logsWithPhoto = computed(() =>
   logs.value.map((l) => ({
     ...l,
-    src: l.photo ? props.photoUrl(l.photo) : undefined,
+    images: (l.photos?.length ? l.photos : l.photo ? [l.photo] : []).map((id) => ({ id, src: props.photoUrl(id) })),
   })),
 );
+const photoPreview = ref<HTMLDialogElement>();
+const previewImages = ref<(string | undefined)[]>([]);
+const previewIndex = ref(0);
+const previewFailed = ref(false);
+const previewSource = computed(() => previewImages.value[previewIndex.value]);
+async function previewPhotos(images: (string | undefined)[], index: number) {
+  previewImages.value = images;
+  previewIndex.value = index;
+  previewFailed.value = false;
+  await nextTick();
+  photoPreview.value?.showModal();
+}
+function movePreview(step: number) {
+  const next = previewIndex.value + step;
+  if (next < 0 || next >= previewImages.value.length) return;
+  previewIndex.value = next;
+  previewFailed.value = false;
+}
+function clearPreview() {
+  previewImages.value = [];
+  previewIndex.value = 0;
+  previewFailed.value = false;
+}
 const filterChoices = computed(() =>
   tab.value === "验收"
     ? { "": "全部", pending: "未完成", passed: "已通过" }
@@ -251,13 +282,35 @@ const blockers = computed(() => {
 });
 const toolbar = ref<HTMLElement>();
 let origin = { tab: "阶段", filter: "", related: "", scroll: 0 };
-function switchTab(t: string, filter = "", inspection = "") {
+watch([() => props.initialTab, selected], ([t, id], [previousTab, previousId]) => {
+  if (id && !previousId) origin = {
+    tab: previousTab || "阶段", filter: recordFilter.value,
+    related: related.value, scroll: window.scrollY,
+  };
+  tab.value = t || "阶段";
+  if (!id && previousId && tab.value === origin.tab) {
+    recordFilter.value = origin.filter;
+    related.value = origin.related;
+    void nextTick(() => window.scrollTo(0, origin.scroll));
+  } else {
+    recordFilter.value = tab.value === "阶段" ? "" : "pending";
+    related.value = "";
+    if (id !== previousId) void nextTick(() => window.scrollTo(0, 0));
+  }
+});
+async function switchTab(t: string, filter = "", inspection = "") {
+  if (props.initialTab !== t) {
+    if (selected.value) {
+      if (!(await props.navigateStage(selected.value, t))) return false;
+    } else if (props.navigateTab && !(await props.navigateTab(t))) return false;
+  }
   tab.value = t;
   recordFilter.value = filter;
   related.value = inspection;
+  return true;
 }
 async function jump(t: string, filter = "", inspection = "") {
-  switchTab(t, filter, inspection);
+  if (!(await switchTab(t, filter, inspection))) return;
   await nextTick();
   toolbar.value?.scrollIntoView();
 }
@@ -269,21 +322,25 @@ async function select(s: Stage, t = "阶段", filter = "") {
       related: related.value,
       scroll: window.scrollY,
     };
-  selected.value = s.id;
-  switchTab(t, filter);
+  if (!(await props.navigateStage(s.id, t))) return;
+  tab.value = t;
+  recordFilter.value = filter;
+  related.value = "";
   await nextTick();
   window.scrollTo(0, 0);
 }
 async function back() {
-  selected.value = "";
-  switchTab(origin.tab, origin.filter, origin.related);
+  if (!(await props.navigateStage("", origin.tab))) return;
+  tab.value = origin.tab;
+  recordFilter.value = origin.filter;
+  related.value = origin.related;
   await nextTick();
   window.scrollTo(0, origin.scroll);
 }
 function resolveBlocker(t: string) {
   const s = target.value;
   if (!s) return;
-  close();
+  if (!discard()) return;
   select(s, t, "pending");
 }
 const mode = ref(""),
@@ -292,6 +349,9 @@ const mode = ref(""),
   reading = ref(false),
   photo = ref(""),
   conflict = ref(false);
+const logPhotos = ref<{ id: string; name: string; data: string }[]>([]);
+const photoInput = ref<HTMLInputElement>();
+const photoError = ref("");
 const f = ref({
   name: "",
   space: "",
@@ -318,6 +378,7 @@ const actions: Record<string, string> = {
   编辑阶段: "stage",
   更新状态: "status",
   施工日志: "log",
+  补充照片: "attach-log-photos",
   验收记录: "inspection",
   整改记录: "rectify",
   复验记录: "review",
@@ -334,13 +395,15 @@ const blankItem = (): CheckItem => ({
   result: "pending",
   note: "",
 });
-function open(m: string, i?: Inspection | Issue, row = stage.value) {
+function open(m: string, i?: Inspection | Issue | ConstructionState["logs"][number], row = stage.value) {
   menu.value?.close();
   actionStage.value = i?.stage || row?.id || "";
   mode.value = m;
   err.value = "";
   conflict.value = false;
   photo.value = "";
+  logPhotos.value = [];
+  photoError.value = "";
   last = "";
   key = "";
   rev = props.revision;
@@ -398,15 +461,128 @@ function open(m: string, i?: Inspection | Issue, row = stage.value) {
         owner: i.owner,
         items: structuredClone(i.items.map((x) => ({ ...x }))),
       });
+    else if ("content" in i)
+      Object.assign(f.value, { day: i.day, content: i.content });
   }
   emit("editing", true);
+}
+const mayDiscard = useDraft(mode, () => [f.value, photo.value, logPhotos.value]);
+function discard() {
+  if (busy.value || !mayDiscard()) return false;
+  close();
+  return true;
+}
+const templates = [
+  {
+    title: "材料进场",
+    items: [
+      ["品牌、型号及规格与约定一致", "合同和选材清单"],
+      ["核对数量及外观破损", "送货单与现场照片"],
+      ["收齐合格证明和保修资料", "产品随附文件"],
+    ],
+  },
+  {
+    title: "隐蔽工程",
+    items: [
+      ["核对管线走向及点位", "确认版施工图"],
+      ["留存专业人员检测记录", "施工方检测单"],
+      ["封闭前留存全景和细节照片", "现场影像"],
+    ],
+  },
+  {
+    title: "安装与交付",
+    items: [
+      ["核对安装位置与尺寸", "确认版图纸及合同"],
+      ["逐项核对使用功能与外观", "设备说明书及交付清单"],
+      ["核对遗留问题及整改记录", "双方确认的整改清单"],
+    ],
+  },
+];
+function applyTemplate(event: Event) {
+  const el = event.target as HTMLSelectElement,
+    template = templates.find((x) => x.title === el.value);
+  el.value = "";
+  if (!template) return;
+  const list = f.value.items;
+  const added = template.items.filter(
+    ([name]) => !list.some((x) => x.name === name),
+  );
+  const empty =
+    list.length === 1 &&
+    !list[0].name &&
+    !list[0].note &&
+    !list[0].basis &&
+    list[0].result === "pending" &&
+    list[0].required;
+  if (list.length + added.length - Number(empty) > 80) {
+    err.value = "检查项最多 80 项，请先移除部分内容";
+    return;
+  }
+  if (empty) list.pop();
+  for (const [name, basis] of added) list.push({ ...blankItem(), name, basis });
+  if (!f.value.name) f.value.name = template.title + "验收";
+  err.value = "";
 }
 function close() {
   if (busy.value) return;
   mode.value = "";
   ++photoRead;
   reading.value = false;
+  photo.value = "";
+  logPhotos.value = [];
+  photoError.value = "";
   emit("editing", false);
+  last = "";
+  key = "";
+}
+function readLogPhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result);
+      const image = new Image();
+      image.onload = () => resolve(data);
+      image.onerror = () => reject(new Error("照片无法预览，请检查文件后重试"));
+      image.src = data;
+    };
+    reader.onerror = () => reject(new Error("读取失败，请重试"));
+    reader.readAsDataURL(file);
+  });
+}
+async function addLogPhotos(e: Event) {
+  const el = e.target as HTMLInputElement;
+  const files = Array.from(el.files || []);
+  el.value = "";
+  if (!files.length || busy.value || reading.value) return;
+  photoError.value = "";
+  if (logPhotos.value.length + files.length > MAX_LOG_PHOTOS) {
+    photoError.value = `最多添加 ${MAX_LOG_PHOTOS} 张照片，还可选择 ${MAX_LOG_PHOTOS - logPhotos.value.length} 张`;
+    return;
+  }
+  if (files.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > MAX_CONSTRUCTION_PHOTO_BYTES)) {
+    photoError.value = "仅支持 PNG、JPEG、WebP，单张最大 4 MB";
+    return;
+  }
+  const n = ++photoRead;
+  reading.value = true;
+  try {
+    const added = [];
+    for (const file of files) {
+      const data = await readLogPhoto(file);
+      if (n !== photoRead) return;
+      added.push({ id: uuid(), name: file.name, data });
+    }
+    logPhotos.value.push(...added);
+  } catch (e) {
+    if (n === photoRead) photoError.value = (e as Error).message || "读取失败，请重试";
+  } finally {
+    if (n === photoRead) reading.value = false;
+  }
+}
+function removeLogPhoto(index: number) {
+  if (busy.value || reading.value) return;
+  logPhotos.value.splice(index, 1);
+  photoError.value = "";
 }
 function upload(e: Event) {
   const el = e.target as HTMLInputElement;
@@ -418,7 +594,7 @@ function upload(e: Event) {
   if (!file) return;
   if (
     !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-    file.size > 4 * 1024 * 1024
+    file.size > MAX_CONSTRUCTION_PHOTO_BYTES
   ) {
     err.value = "仅支持 PNG、JPEG、WebP，最大 4 MB";
     el.value = "";
@@ -441,6 +617,8 @@ async function save(submit = false) {
   if (
     busy.value ||
     reading.value ||
+    ((mode.value === "施工日志" || mode.value === "补充照片") && !!photoError.value) ||
+    (mode.value === "补充照片" && !logPhotos.value.length) ||
     (mode.value === "更新状态" &&
       f.value.status === "completed" &&
       blockers.value.length)
@@ -457,12 +635,18 @@ async function save(submit = false) {
   err.value = "";
   const v = f.value,
     action = submit ? "submit" : actions[mode.value];
-  const body: Record<string, unknown> = {
+  const isLogPhoto = action === "log" || action === "attach-log-photos";
+  const body: Record<string, unknown> = action === "attach-log-photos" ? {
+    action, id: v.id, stageId: actionStage.value,
+    photos: logPhotos.value.map((item) => item.data),
+  } : {
     ...v,
     action,
     stageId: mode.value === "新增阶段" ? null : actionStage.value || null,
     progress: v.progress === "" ? null : Number(v.progress),
-    photo: photo.value || undefined,
+    ...(action === "log"
+      ? { photos: logPhotos.value.map((item) => item.data) }
+      : { photo: photo.value || undefined }),
   };
   const sig = JSON.stringify(body);
   if (sig !== last) {
@@ -470,7 +654,7 @@ async function save(submit = false) {
     key = uuid();
   }
   try {
-    await props.send("construction", body, key, rev);
+    await props.send(isLogPhoto && logPhotos.value.length ? "construction/log-photos" : "construction", body, key, rev);
     busy.value = false;
     close();
   } catch (e) {
@@ -502,7 +686,12 @@ defineExpose({
 });
 </script>
 <template>
-  <section class="card construction">
+  <div class="construction-page">
+  <DetailBack v-if="selected" :label="'返回' + origin.tab" @back="back" />
+  <section v-if="selected && !stage" class="card construction">
+    <p>该施工阶段不存在或当前项目无权访问。</p>
+  </section>
+  <section v-else class="card construction">
     <template v-if="!stage">
       <div class="row">
         <h2>施工进度</h2>
@@ -565,17 +754,6 @@ defineExpose({
       </div>
     </template>
     <template v-else>
-      <div class="row">
-        <button @click="back"><ChevronLeft />返回{{ origin.tab }}</button>
-        <button
-          v-if="!readonly && !closed(stage)"
-          aria-label="更多操作"
-          class="square"
-          @click="more(stage)"
-        >
-          <Ellipsis />
-        </button>
-      </div>
       <div class="detail-head">
         <div class="row">
           <h2>{{ stage.name }}</h2>
@@ -790,6 +968,9 @@ defineExpose({
                     </button>
                   </div>
                 </template>
+                <div v-else-if="!readonly && !closed(s)" class="shortcuts">
+                  <button class="square" :aria-label="s.name + '更多操作'" @click="more(s)"><Ellipsis /></button>
+                </div>
               </div>
             </div>
           </template>
@@ -811,21 +992,16 @@ defineExpose({
             .join(" · ")
         }}</small>
         <p class="construction-content">{{ l.content }}</p>
-        <button
-          v-if="l.photo"
-          @click="viewPhoto(l.photo)"
-          aria-label="查看现场照片"
-        >
-          <img
-            v-if="!broken.has(l.photo) && l.src"
-            class="thumb"
-            loading="lazy"
-            :src="l.src"
-            alt="现场照片"
-            @error="broken.add(l.photo)"
-          />
-          <template v-else>查看原图</template>
-        </button>
+        <div v-if="l.images.length" class="log-photo-grid saved-photos">
+          <button v-for="(image, index) in l.images" :key="image.id" type="button"
+            class="photo-tile" :aria-label="`查看现场照片 ${index + 1}`"
+            @click="image.src ? previewPhotos(l.images.map(item => item.src), index) : viewPhoto(image.id)">
+            <img v-if="!broken.has(image.id) && image.src" class="thumb" loading="lazy"
+              :src="image.src" :alt="`现场照片 ${index + 1}`" @error="broken.add(image.id)" />
+            <span v-else>查看原图</span>
+          </button>
+        </div>
+        <button v-else-if="canEdit(l.stage)" type="button" class="supplement-photo" @click="open('补充照片', l)"><Camera />补充照片</button>
       </article>
     </template>
     <template v-else-if="tab === '验收'">
@@ -1035,7 +1211,7 @@ defineExpose({
         </button>
       </template>
     </dialog>
-    <div class="mask" v-if="mode" @keydown.esc="close">
+    <div class="mask" v-if="mode" @keydown.esc="discard">
       <form class="sheet construction-form" @submit.prevent="save()">
         <div class="row">
           <h2>
@@ -1046,7 +1222,7 @@ defineExpose({
             type="button"
             aria-label="取消"
             :disabled="busy"
-            @click="close"
+            @click="discard"
           >
             <X />
           </button>
@@ -1124,8 +1300,9 @@ defineExpose({
               " /></label
         ></template>
         <template v-else
-          ><label>日期<input type="date" required v-model="f.day" /></label>
-          <template v-if="mode === '施工日志'"
+          ><label v-if="mode !== '补充照片'">日期<input type="date" required v-model="f.day" /></label>
+          <div v-if="mode === '补充照片'" class="supplement-context"><small>{{ f.day }}</small><p class="construction-content">{{ f.content }}</p></div>
+          <template v-else-if="mode === '施工日志'"
             ><label
               >施工内容<textarea
                 required
@@ -1150,6 +1327,13 @@ defineExpose({
                 maxlength="100"
                 required /></label
             ><label>参与人<input v-model="f.owner" maxlength="100" /></label>
+            <label
+              >验收模板<select @change="applyTemplate">
+                <option value="">按需追加检查项</option>
+                <option v-for="t in templates">{{ t.title }}</option>
+              </select></label
+            >
+            <small>检查项可修改，请按合同和现场情况逐项核对。</small>
             <article v-for="(x, n) in f.items" :key="x.id" class="record">
               <div class="row">
                 <b>检查项 {{ n + 1 }}</b
@@ -1201,7 +1385,25 @@ defineExpose({
               >{{ mode === "整改记录" ? "整改处理说明" : "复验说明"
               }}<textarea required v-model="f.note" maxlength="1000" /></label
           ></template>
-          <label
+          <div v-if="mode === '施工日志' || mode === '补充照片'" class="log-photo-field">
+            <div class="row photo-field-heading"><span>{{ mode === '补充照片' ? '现场照片' : '现场照片（选填）' }}</span><small aria-live="polite">{{ logPhotos.length }} / {{ MAX_LOG_PHOTOS }}</small></div>
+            <input ref="photoInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden
+              :disabled="busy || reading || logPhotos.length >= MAX_LOG_PHOTOS" @change="addLogPhotos" />
+            <div class="log-photo-grid">
+              <div v-for="(item, index) in logPhotos" :key="item.id" class="photo-item">
+                <button type="button" class="photo-tile" :aria-label="`预览照片 ${index + 1}`" :disabled="busy"
+                  @click="previewPhotos(logPhotos.map(item => item.data), index)">
+                  <img :src="item.data" :alt="item.name" />
+                </button>
+                <button type="button" class="photo-remove" :aria-label="`删除照片 ${index + 1}`" :disabled="busy || reading" @click="removeLogPhoto(index)"><X /></button>
+              </div>
+              <button v-if="logPhotos.length < MAX_LOG_PHOTOS" type="button" class="photo-tile add-photo"
+                :disabled="busy || reading" @click="photoInput?.click()"><Plus /><span>{{ reading ? '读取中…' : '添加照片' }}</span></button>
+            </div>
+            <div v-if="photoError" class="photo-error-row"><small class="photo-error" role="alert">{{ photoError }}</small><button type="button" @click="photoError = ''">忽略本次选择</button></div>
+            <small v-else>{{ logPhotos.length ? '已选择照片 · ' : '' }}单张最大 4 MB，支持 PNG、JPEG、WebP</small>
+          </div>
+          <label v-else
             >现场照片（选填）<input
               type="file"
               accept="image/png,image/jpeg,image/webp"
@@ -1209,7 +1411,7 @@ defineExpose({
             /><small v-if="photo">已选择照片</small></label
           >
         </template>
-        <p v-if="err" class="warn">{{ err }}</p>
+        <p v-if="err" class="warn" role="alert">{{ err }}</p>
         <div v-if="conflict" class="actions">
           <button type="button" @click="refresh">刷新数据</button
           ><button type="button" @click="useLatest">已核对，继续编辑</button>
@@ -1220,6 +1422,8 @@ defineExpose({
             :disabled="
               busy ||
               reading ||
+              ((mode === '施工日志' || mode === '补充照片') && !!photoError) ||
+              (mode === '补充照片' && !logPhotos.length) ||
               (mode === '更新状态' &&
                 f.status === 'completed' &&
                 !!blockers.length)
@@ -1239,7 +1443,21 @@ defineExpose({
         ></template>
       </form>
     </div>
+    <dialog ref="photoPreview" class="photo-preview" aria-label="照片预览" @close="clearPreview"
+      @keydown.left.prevent="movePreview(-1)" @keydown.right.prevent="movePreview(1)">
+      <div class="row"><b>照片预览</b><small>{{ previewIndex + 1 }} / {{ previewImages.length }}</small>
+        <button type="button" aria-label="关闭预览" @click="photoPreview?.close()"><X /></button></div>
+      <div class="preview-image">
+        <img v-if="previewSource && !previewFailed" :key="previewIndex" :src="previewSource" alt="现场照片预览" @error="previewFailed = true" />
+        <p v-else>照片暂时无法查看</p>
+      </div>
+      <div v-if="previewImages.length > 1" class="preview-controls">
+        <button type="button" :disabled="previewIndex === 0" @click="movePreview(-1)"><ChevronLeft />上一张</button>
+        <button type="button" :disabled="previewIndex >= previewImages.length - 1" @click="movePreview(1)">下一张<ChevronRight /></button>
+      </div>
+    </dialog>
   </section>
+  </div>
 </template>
 
 <style scoped src="./construction.css"></style>

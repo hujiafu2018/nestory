@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailBack from "./DetailBack.vue";
 import { computed, ref, watch } from "vue";
 import { displayDate, useListChrome } from "./listChrome";
 import { kind, state, flowAmount } from "./flowView";
@@ -8,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
-  X,
   ArrowUpDown,
   Plus,
   ReceiptText,
@@ -52,6 +52,9 @@ const props = defineProps<{
   preference: string;
   bySpace: boolean;
   owner: boolean;
+  detailId?: string;
+  detailMatches?: boolean;
+  navigateDetail: (id: string) => Promise<boolean>;
 }>();
 const emit = defineEmits<{ action: [type: string, row?: Expense] }>();
 const key = props.preference + ":budget:" + props.s.projectId;
@@ -190,17 +193,19 @@ watch(
 );
 const {
   panel,
-  selected,
   menu,
   position,
   current,
   show,
   close,
+  openDetail,
   toolbar,
   toolbarHeight,
-} = useListChrome((id) => props.s.expenses.find((x) => x.id === id));
+} = useListChrome((id) => props.s.expenses.find((x) => x.id === id), {
+  id: () => props.detailId || "", matches: () => props.detailMatches !== false, navigate: props.navigateDetail,
+});
 const history = computed(() =>
-  props.s.entries.filter((e) => e.expense === selected.value),
+  props.s.entries.filter((e) => e.expense === current.value?.id),
 );
 const canRefund = computed(
   () =>
@@ -212,9 +217,9 @@ const progress = computed(() =>
     ? Math.round((current.value.net / current.value.confirmed) * 1000) / 10
     : null,
 );
-function action(type: string) {
+async function action(type: string) {
   const x = current.value;
-  close();
+  if (!(await close())) return;
   if (x) emit("action", type, x);
 }
 const note = (raw: string) => {
@@ -231,6 +236,7 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
 </script>
 <template>
   <div
+    v-show="!detailId"
     class="expense-list"
     :style="{ '--toolbar-height': toolbarHeight + 'px' }"
   >
@@ -365,7 +371,7 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
             <ChevronRight class="mobile" />
           </button>
           <button
-            class="desktop dots"
+            class="dots"
             :aria-label="x.name + ' 更多操作'"
             @click="show(x, $event)"
           >
@@ -374,22 +380,12 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
         </div>
       </template>
     </section>
-    <dialog
-      ref="panel"
-      :class="{ popup: menu }"
-      :style="menu ? position : {}"
-      aria-label="费用详情"
-      @cancel.prevent="close"
-      @click.self="close"
-    >
-      <div v-if="current" class="drawer">
-        <template v-if="menu">
-          <button @click="menu = false">查看详情</button>
-        </template>
-        <template v-else>
+  </div>
+  <template v-if="detailId">
+    <DetailBack :label="'返回' + tab" @back="close" />
+    <section v-if="current" class="card page-detail">
           <div class="row heading">
             <h2>{{ current.name }}</h2>
-            <button aria-label="关闭详情" @click="close"><X /></button>
           </div>
           <div class="body">
             <small
@@ -441,7 +437,19 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
               </p>
             </div>
           </div>
-        </template>
+        <footer v-if="!hide">
+          <button :disabled="!canRefund" @click="action('退款')">
+            登记退款
+          </button>
+          <button @click="action('付款')">登记付款</button>
+        </footer>
+        <small v-else>请先显示金额再操作</small>
+    </section>
+    <section v-else class="card page-detail"><p>该费用不存在或当前项目无权访问。</p></section>
+  </template>
+  <dialog ref="panel" class="popup" :style="position" aria-label="费用更多操作" @cancel.prevent="close" @click.self="close">
+    <div v-if="current && menu" class="drawer">
+      <button @click="openDetail">查看详情</button>
         <footer v-if="!hide">
           <button @click="action('修改费用')">修改费用</button>
           <button :disabled="!canRefund" @click="action('退款')">
@@ -450,8 +458,7 @@ const amount = (x: Expense) => props.fmt(x.confirmed === null ? null : x.due);
           <button @click="action('付款')">登记付款</button>
         </footer>
         <small v-else>请先显示金额再操作</small>
-      </div>
-    </dialog>
-  </div>
+    </div>
+  </dialog>
 </template>
 <style scoped src="./budget-list.css"></style>

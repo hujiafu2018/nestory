@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
 import ProfileRow from "./ProfileRow.vue";
 import { UsersRound, Plus, Ellipsis } from "lucide-vue-next";
@@ -8,7 +8,10 @@ const props = defineProps<{
   revision: number;
   api: (path: string, data?: unknown) => Promise<unknown>;
   refresh: () => Promise<void>;
+  opened: boolean;
+  navigate: (opened: boolean) => Promise<boolean>;
 }>();
+const emit = defineEmits<{ editing: [boolean] }>();
 type Member = {
   phone: string;
   role: string;
@@ -30,13 +33,15 @@ const list = ref<Member[]>([]),
   finance = ref(false);
 const path = "projects/" + props.id + "/members";
 const editing = ref(false);
-const opened = ref(false);
+const opened = computed(() => props.opened);
 const inviting = ref(false);
 const selected = ref("");
 function close() {
-  if (!inviting.value && !editing.value) opened.value = false;
+  if (!inviting.value && !editing.value) void props.navigate(false);
   clear();
 }
+watch([inviting, editing, busy], () => emit("editing", inviting.value || editing.value || busy.value));
+watch(opened, (v) => { if (!v) clear(); });
 function isMember(value: unknown): value is Member {
   if (!value || typeof value !== "object") return false;
   const m = value as Partial<Member>;
@@ -125,7 +130,7 @@ async function submit(remove?: string) {
   <ProfileRow
     :icon="UsersRound"
     label="成员与权限"
-    @click="opened = true"
+    @click="navigate(true)"
     :hint="
       loading
         ? '加载中'

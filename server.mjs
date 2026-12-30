@@ -8,6 +8,8 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { ledger, check } from "./ledger.mjs";
 import { lanConfig } from "./lan.mjs";
+import { isPagePath } from "./routes.mjs";
+import { MAX_LOG_PHOTOS, MAX_CONSTRUCTION_PHOTO_BYTES } from "./construction.mjs";
 const token = () => randomBytes(32).toString("hex");
 const port = Number(process.env.PORT || 4173);
 const loopback = "http://127.0.0.1:" + port;
@@ -60,7 +62,8 @@ createServer(async (req, res) => {
       check(req.headers.host === "127.0.0.1:" + port, "仅限本机开发", 403);
     const url = req.url.split("?")[0];
     if (!url.startsWith("/api/v1/")) {
-      const path = url === "/" ? "/index.html" : url;
+      const pageRequest = (req.method === "GET" || req.method === "HEAD") && isPagePath(url);
+      const path = pageRequest ? "/index.html" : url;
       check(
         /^\/(index.html|home.png|assets\/[\w.-]+\.(js|css))$/.test(path) &&
           existsSync("dist" + path),
@@ -98,16 +101,28 @@ createServer(async (req, res) => {
         403,
       );
       let data = "";
+      // Only authenticated construction requests can use the multi-photo limit.
+      // Other endpoints keep their existing request size cap.
+      const constructionPath = /^projects\/([\w-]+)\/construction(?:\/log-photos)?$/.exec(path);
+      const multiPhotoRequest = method === "POST" && constructionPath
+        && session?.until > Date.now() && session.csrf === req.headers["x-csrf"];
+      if (multiPhotoRequest)
+        check(["owner", "editor", "manager"].includes(store.access(session.actor, constructionPath[1]).role), "当前角色无操作权限", 403);
+      const limit = multiPhotoRequest
+        ? MAX_LOG_PHOTOS * (Math.ceil(MAX_CONSTRUCTION_PHOTO_BYTES / 3) * 4 + 100) + 1000000
+        : 6000000;
       req.setEncoding("utf8");
       for await (const chunk of req) {
         data += chunk;
-        check(data.length < 6000000, "请求文件过大", 413);
+        check(data.length < limit, "请求文件过大", 413);
       }
       try {
         b = JSON.parse(data);
       } catch {
         check(false);
       }
+      if (data.length >= 6000000)
+        check(["log", "attach-log-photos"].includes(b?.action) && Array.isArray(b.photos), "请求文件过大", 413);
       if (path === "phone-code" && method === "POST")
         return json(await auth.request(b));
       if (path === "phone-verify" && method === "POST")
@@ -170,6 +185,13 @@ createServer(async (req, res) => {
     if (method === "GET") {
       if (path === "projects") return json(store.list(actor));
       const [, p, t, id] = path.split("/");
+      if(t==="records" && id){
+        const f=store.document(actor,p,id);
+        res.setHeader("Content-Type",f.mime);
+        res.setHeader("Content-Disposition","attachment");
+        res.setHeader("Cache-Control","private, no-store");
+        return res.end(Buffer.from(f.data));
+      }
       if (t === "proofs") {
         const f = store.proof(actor, p, id);
         res.setHeader("Content-Type", f.mime);

@@ -1,0 +1,39 @@
+name: Nestory browser checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: corepack yarn@1.22.22 install --frozen-lockfile
+      - run: npm test
+      - run: npm run build
+      - run: node tests/construction-browser.cjs
+      - run: node tests/construction-browser.cjs
+        env:
+          NESTORY_TEST_PARAMETERS: "1"
+      - run: node tests/construction-browser.cjs
+        env:
+          NESTORY_TEST_ROUTES: "1"
+      - run: npm run build:pages -- --outDir dist-pages
+      - run: node tests/construction-browser.cjs
+        env:
+          NESTORY_TEST_PAGES: dist-pages
+      - run: node tests/construction-browser.cjs
+        env:
+          NESTORY_TEST_PAGES: dist-pages
+          NESTORY_TEST_TOOLS: "1"
+      - run: node tests/construction-browser.cjs
+        env:
+          NESTORY_TEST_PAGES: dist-pages
+          NESTORY_TEST_ROUTES: "1"

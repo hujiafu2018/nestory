@@ -13,6 +13,7 @@ export const displayDate = (value: string | null | undefined) =>
 // Shared sticky toolbar and detail/menu behaviour for budget and ledger lists.
 export function useListChrome<T extends { id: string }>(
   find: (id: string) => T | undefined,
+  navigation?: { id: () => string; matches: () => boolean; navigate: (id: string) => Promise<boolean> },
 ) {
   const toolbar = ref<HTMLElement>(),
     toolbarHeight = ref(0);
@@ -20,15 +21,17 @@ export function useListChrome<T extends { id: string }>(
     selected = ref(""),
     menu = ref(false);
   const position = ref({ left: "", top: "" });
-  const current = computed(() => find(selected.value));
+  const current = computed(() => navigation?.id() && !navigation.matches() ? undefined : find(navigation?.id() || selected.value));
+  let listScroll = 0;
   let trigger: HTMLElement | null = null;
   let observer: ResizeObserver | undefined;
   async function show(row: T, event?: MouseEvent) {
-    selected.value = row.id;
-    menu.value = !!event;
     trigger = event
       ? (event.currentTarget as HTMLElement)
       : (document.activeElement as HTMLElement);
+    if (!event && navigation) return navigation.navigate(row.id);
+    selected.value = row.id;
+    menu.value = !!event;
     if (event && trigger) {
       const b = trigger.getBoundingClientRect();
       position.value = {
@@ -40,13 +43,42 @@ export function useListChrome<T extends { id: string }>(
     await nextTick();
     if (panel.value && !panel.value.open) panel.value.showModal();
   }
-  function close() {
+  function closeLocal() {
     panel.value?.close();
     selected.value = "";
+    menu.value = false;
     trigger?.focus({ preventScroll: true });
     trigger = null;
   }
+  async function close() {
+    if (navigation?.id() && !(await navigation.navigate(""))) return false;
+    closeLocal();
+    return true;
+  }
+  async function openDetail() {
+    if (navigation) return navigation.navigate(selected.value);
+    menu.value = false;
+    return true;
+  }
+  async function syncDetail(id: string, previous = "") {
+    if (id && !previous) listScroll = window.scrollY;
+    if (!id && previous) {
+      closeLocal();
+      await nextTick();
+      window.scrollTo({ top: listScroll, behavior: "instant" });
+      return;
+    }
+    if (id) {
+      panel.value?.close();
+      selected.value = id;
+      menu.value = false;
+      await nextTick();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }
+  if (navigation) watch(navigation.id, syncDetail);
   onMounted(() => {
+    if (navigation?.id()) void syncDetail(navigation.id());
     const el = toolbar.value;
     if (!el) return;
     const measure = () => {
@@ -57,7 +89,7 @@ export function useListChrome<T extends { id: string }>(
     observer.observe(el, { box: "border-box" });
   });
   watch(current, (x) => {
-    if (!x && panel.value?.open) close();
+    if (!x && !navigation?.id() && panel.value?.open) closeLocal();
   });
   onBeforeUnmount(() => {
     observer?.disconnect();
@@ -73,5 +105,6 @@ export function useListChrome<T extends { id: string }>(
     current,
     show,
     close,
+    openDetail,
   };
 }

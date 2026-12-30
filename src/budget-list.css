@@ -459,3 +459,12 @@ dialog.popup {
     padding-inline: 16px;
   }
 }
+
+.page-detail .heading{padding:0 0 12px}
+.page-detail .heading h2{max-height:none;overflow:visible;overflow-wrap:anywhere}
+.page-detail .body{padding:0;overflow:visible}
+.page-detail footer{padding:14px 0 0;justify-content:flex-end;flex-wrap:wrap}
+.page-detail footer button{flex:0 1 auto;padding:0 15px;min-width:100px}
+.page-detail>small{padding-top:14px}
+.dots{flex:none;min-height:44px}
+@media(max-width:800px){.expense-row{gap:4px}.dots{width:34px}.expense .badge{justify-self:end}.page-detail footer button{flex:1 1 auto;min-width:0}}

@@ -425,6 +425,97 @@ button.solid {
   border-radius: 10px;
   object-fit: cover;
 }
+.log-photo-field {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.construction-form .photo-field-heading {
+  position: static;
+  margin-bottom: 8px;
+}
+.log-photo-field input[hidden] {
+  display: none;
+}
+.log-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  max-width: 360px;
+  margin: 8px 0;
+}
+.photo-item { position: relative; min-width: 0; }
+.photo-tile {
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+}
+.photo-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0;
+}
+.add-photo {
+  flex-direction: column;
+  gap: 5px;
+  border: 1px dashed var(--muted);
+  color: var(--accent);
+  font-size: 13px;
+}
+.add-photo svg { width: 26px; height: 26px; }
+.photo-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .64);
+  color: white;
+}
+.photo-remove svg { width: 17px; height: 17px; }
+.photo-error { color: var(--danger-badge); }
+.photo-error-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.photo-error-row button { min-height: 36px; font-size: 12px; }
+.supplement-photo { min-height: 36px; padding: 0 10px; background: var(--soft); border-radius: 9px; font-size: 13px; }
+.supplement-photo svg { width: 15px; height: 15px; }
+.supplement-context { margin: 12px 0; padding: 12px; background: var(--soft); border-radius: 12px; }
+.supplement-context p { margin: 4px 0 0; color: var(--ink); }
+.photo-preview {
+  margin: auto;
+  width: min(760px, calc(100% - 24px));
+  height: auto;
+  max-height: calc(100dvh - 32px);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: auto;
+}
+.photo-preview .row { gap: 10px; }
+.photo-preview .row small { margin-left: auto; }
+.photo-preview .row button { width: 44px; }
+.preview-image {
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  border-radius: 10px;
+  min-height: 100px;
+  overflow: hidden;
+}
+.preview-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 70dvh;
+  object-fit: contain;
+}
+.preview-controls { display: flex; justify-content: space-between; margin-top: 8px; }
+.preview-controls button { padding: 0 12px; border-radius: 10px; background: var(--soft); }
 .new-check {
   margin-left: auto;
 }

@@ -1,4 +1,16 @@
 // Shared construction state machine for the private API and isolated Pages demo.
+import { today } from "./src/businessDate.mjs";
+export const MAX_LOG_PHOTOS = 9;
+export const MAX_CONSTRUCTION_PHOTO_BYTES = 4 * 1024 * 1024;
+export const stageStatuses = {
+  planned: "待开始",
+  active: "进行中",
+  paused: "已暂停",
+  inspection: "待验收",
+  completed: "已完成",
+  cancelled: "已取消",
+  na: "不适用",
+};
 export const constructionMigration = `
 CREATE TABLE IF NOT EXISTS construction_state(p TEXT PRIMARY KEY REFERENCES projects(id), data TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS construction_photos(p TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(p,id)) STRICT;`;
@@ -80,16 +92,18 @@ export function parseConstructionPhoto(value) {
       value,
     );
   check(
-    match && match[2].length <= Math.ceil((4 * 1024 * 1024) / 3) * 4,
+    match && match[2].length <= Math.ceil(MAX_CONSTRUCTION_PHOTO_BYTES / 3) * 4,
     "照片仅支持 PNG、JPEG、WebP，最大 4 MB",
   );
   let bytes;
   try {
-    bytes = Uint8Array.from(atob(match[2]), (c) => c.charCodeAt(0));
+    const raw = atob(match[2]);
+    bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   } catch {
     check(false, "照片格式无效");
   }
-  check(bytes.length > 12 && bytes.length <= 4 * 1024 * 1024, "照片最大 4 MB");
+  check(bytes.length > 12 && bytes.length <= MAX_CONSTRUCTION_PHOTO_BYTES, "照片最大 4 MB");
   const eq = (start, expected) =>
     expected.every((n, i) => bytes[start + i] === n);
   check(
@@ -102,9 +116,16 @@ export function parseConstructionPhoto(value) {
   );
   return { mime: match[1], bytes };
 }
-export function changeConstruction(source, b, { uid, spaces, savePhoto }) {
+export function changeConstruction(
+  source,
+  b,
+  { uid, spaces, savePhoto, recordStatus = true },
+) {
   const c = structuredClone(source || emptyConstruction());
   const action = b.action;
+  if (b.photos !== undefined)
+    check(["log", "attach-log-photos"].includes(action) && !b.photo && Array.isArray(b.photos) && b.photos.length <= MAX_LOG_PHOTOS,
+      "施工日志最多添加 9 张照片，请使用同一种照片提交格式");
   const stage = b.stageId ? locate(c.stages, b.stageId) : null;
   const space = (v) => (v ? locate(spaces, v).id : null);
   const photo = () => {
@@ -113,6 +134,12 @@ export function changeConstruction(source, b, { uid, spaces, savePhoto }) {
     savePhoto(id, parseConstructionPhoto(b.photo), b.photo);
     return id;
   };
+  const logPhotos = (values) => values.map((value) => {
+    const parsed = parseConstructionPhoto(value);
+    const id = uid();
+    savePhoto(id, parsed, value);
+    return id;
+  });
   let id,
     before = null,
     after;
@@ -206,6 +233,35 @@ export function changeConstruction(source, b, { uid, spaces, savePhoto }) {
       "实际完成不能早于开始",
     );
     Object.assign(stage, { status, progress, actualStart, actualEnd });
+    if (recordStatus) {
+      const progressText = (n) => n === null ? "未确定" : n + "%";
+      const changes = [
+        ["阶段状态", stageStatuses[before.status], stageStatuses[status]],
+        ["实际进度", progressText(before.progress), progressText(progress)],
+        ["实际开始", before.actualStart, actualStart],
+        ["实际完成", before.actualEnd, actualEnd],
+      ]
+        .filter(([, from, to]) => from !== to)
+        .map(
+          ([label, from, to]) =>
+            label + "：" + (from ?? "未填写") + " → " + (to ?? "未填写"),
+        );
+      if (changes.length) {
+        const reason = text(b.reason, 500);
+        c.logs.push({
+          id: uid(),
+          stage: stage.id,
+          day: date(b.day) || today(),
+          content:
+            "更新进度\n" +
+            changes.join("\n") +
+            (reason ? "\n原因：" + reason : ""),
+          space: stage.space,
+          photo: null,
+          progress: stage.progress,
+        });
+      }
+    }
     after = stage;
   } else if (action === "log") {
     check(stage && !closed(stage), "请选择未关闭阶段");
@@ -215,9 +271,14 @@ export function changeConstruction(source, b, { uid, spaces, savePhoto }) {
       day: date(b.day, true),
       content: text(b.content, 2000, true),
       space: space(b.space),
-      photo: photo(),
+      photo: null,
       progress: stage.progress,
     };
+    if (b.photos !== undefined) {
+      const ids = logPhotos(b.photos);
+      after.photo = ids[0] || null;
+      after.photos = ids;
+    } else after.photo = photo();
     c.logs.push(after);
     if (b.problem && text(b.problem, 1000))
       c.issues.push({
@@ -230,6 +291,17 @@ export function changeConstruction(source, b, { uid, spaces, savePhoto }) {
         status: "open",
         history: [],
       });
+  } else if (action === "attach-log-photos") {
+    check(stage && !closed(stage), "请选择未关闭阶段");
+    const log = locate(c.logs, b.id);
+    check(log.stage === stage.id, "日志不可用", 404);
+    check(!log.photo && !log.photos?.length, "该日志已有照片，请刷新核对", 409);
+    check(Array.isArray(b.photos) && b.photos.length > 0, "请至少添加一张照片");
+    before = structuredClone(log);
+    const ids = logPhotos(b.photos);
+    log.photo = ids[0];
+    log.photos = ids;
+    after = log;
   } else if (action === "inspection" || action === "submit") {
     check(stage && !closed(stage), "请选择未关闭阶段");
     const existing = b.id ? locate(c.inspections, b.id) : null;

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DetailBack from "./DetailBack.vue";
+import { useDraft, restoreScroll } from "./useDraft";
 import { today } from "./businessDate.mjs";
 import { actions, labels, purchaseStage } from "../progress.mjs";
 import { displayDate } from "./listChrome";
@@ -48,11 +50,14 @@ const props = defineProps<{
   hide: boolean;
   fmt: (v: number | null) => string;
   cents: (v: string) => number | null;
+  detailId?: string;
+  detailMatches?: boolean;
+  navigateDetail: (id: string) => Promise<boolean>;
   refresh: () => Promise<boolean>;
   send: (path: string, b: unknown, key: string, rev: number) => Promise<string>;
 }>();
 const emit = defineEmits(["budget", "editing"]);
-const focus = ref(""),
+const focus = computed(() => props.detailId || ""),
   category = ref(""),
   query = ref(""),
   space = ref(""),
@@ -90,17 +95,31 @@ function serializeParameters() {
   if (params.length > 2000) throw new Error("对比参数总长度不能超过 2000 字符");
   return params;
 }
+const editId = ref("");
+const editTarget = computed(() => props.s.purchases.find(x => x.id === editId.value));
 const item = computed(() =>
-  props.s.purchases.find((x) => x.id === focus.value),
+  props.detailMatches !== false ? props.s.purchases.find((x) => x.id === focus.value) : undefined,
 );
-const offers = (id: string) => props.s.offers.filter((o) => o.item === id);
+const offersByItem = computed(() => {
+  const index = new Map<string, Offer[]>();
+  for (const o of props.s.offers) {
+    if (!index.has(o.item)) index.set(o.item, []);
+    index.get(o.item)!.push(o);
+  }
+  return index;
+});
+const offers = (id: string) => offersByItem.value.get(id) ?? [];
+const spacesById = computed(
+  () => new Map(props.s.spaces.map((x) => [x.id, x.name])),
+);
+const expensesById = computed(
+  () => new Map(props.s.expenses.map((x) => [x.id, x])),
+);
 const current = computed(() => offers(focus.value));
 const selected = (x: Purchase) => offers(x.id).find((o) => o.id === x.selected);
 const stage = (x: Purchase) => purchaseStage(x, offers(x.id).length > 0);
-const room = (x: Purchase) =>
-  props.s.spaces.find((y) => y.id === x.space)?.name || "全屋公共";
-const expense = (x: Purchase) =>
-  props.s.expenses.find((y) => y.id === (x.owned || x.reference));
+const room = (x: Purchase) => spacesById.value.get(x.space) || "全屋公共";
+const expense = (x: Purchase) => expensesById.value.get(x.owned || x.reference);
 function payment(x: Purchase) {
   const e = expense(x);
   return !e ? "未关联" : props.hide ? "••••" : paymentStatus(e);
@@ -166,27 +185,34 @@ const comparable = computed(
 const lowest = computed(() =>
   Math.min(...visible.value.map((o) => o.total ?? Infinity)),
 );
-function show(id: string) {
-  focus.value = id;
+let listY = 0;
+watch(focus, (id, previous) => {
+  if (id && !previous) listY = window.scrollY;
   chosen.value = offers(id)
     .slice(-4)
     .map((o) => o.id);
-  window.scrollTo(0, 0);
-}
+  void restoreScroll(id ? 0 : listY);
+}, { immediate: true });
+function show(id: string) { return props.navigateDetail(id); }
 const target = computed(() =>
   current.value.find((o) => o.id === f.value.offer),
 );
-const conflict = ref(false), reviewed = ref(false);
+const conflict = ref(false),
+  reviewed = ref(false);
 let revision = 0,
   last = "",
   key = "";
 watch(mode, (m) => emit("editing", !!m));
+const mayDiscard = useDraft(mode, () => [f.value, parameterRows.value]);
+function cancel() {
+  if (!busy.value && mayDiscard()) mode.value = err.value = "";
+}
 function advance(to: string) {
   open("更新采购进度");
   f.value.to = to;
   f.value.offer = item.value!.selected;
 }
-function open(m: string, o?: Offer) {
+function open(m: string, o?: Offer, row?: Purchase) {
   if (props.hide) {
     err.value = "请先关闭金额隐藏";
     return;
@@ -198,7 +224,8 @@ function open(m: string, o?: Offer) {
   last = "";
   parameterRows.value = [];
   if (m === "添加方案") addParameter();
-  const x = item.value;
+  const x = row || item.value;
+  editId.value = m === "编辑采购" ? x?.id || "" : "";
   f.value = {
     name: "",
     space: "",
@@ -246,7 +273,8 @@ async function submit() {
   try {
     const v = f.value,
       m = mode.value;
-    let path = "purchases" + (item.value ? "/" + focus.value : "");
+    const id = m === "编辑采购" ? editId.value : item.value ? focus.value : "";
+    let path = "purchases" + (id ? "/" + id : "");
     let body: Record<string, unknown> = {
       name: v.name,
       spec: v.spec,
@@ -277,8 +305,7 @@ async function submit() {
       last = sig;
     }
     const savedId = await props.send(path, body, key, revision);
-    if (m === "添加方案")
-      chosen.value = [...chosen.value.slice(-3), savedId];
+    if (m === "添加方案") chosen.value = [...chosen.value.slice(-3), savedId];
     if (m === "新增采购") {
       category.value = query.value = space.value = status.value = "";
     }
@@ -305,7 +332,7 @@ defineExpose({
   <section class="buy">
     <p class="warn" v-if="err && !mode">{{ err }}</p>
     <PurchaseList
-      v-show="!item"
+      v-show="!focus"
       v-model:category="category"
       :categories="s.categories"
       v-model:query="query"
@@ -316,13 +343,14 @@ defineExpose({
       :has-items="!!s.purchases.length"
       @add="open('新增采购')"
       @show="show"
+      @edit="id => { const row = s.purchases.find(x => x.id === id); if (row) open('编辑采购', undefined, row); }"
     />
+    <DetailBack v-if="focus" label="返回清单" @back="show('')" />
+    <div class="card" v-if="focus && !item">
+      <p>该采购项不存在或当前项目无权访问。</p>
+    </div>
     <template v-if="item">
       <div class="card">
-        <div class="row">
-          <button @click="show('')">‹ 返回清单</button
-          ><button @click="open('编辑采购')">编辑采购</button>
-        </div>
         <h2>{{ item.name }} · {{ stage(item) }}</h2>
         <p>
           {{ room(item) }} {{ item.spec }}
@@ -474,7 +502,7 @@ defineExpose({
         >
       </div>
     </template>
-    <div v-if="mode" class="mask">
+    <div v-if="mode" class="mask" @keydown.esc="cancel">
       <form class="sheet" @submit.prevent="submit">
         <div class="row">
           <h2>{{ mode }}</h2>
@@ -482,10 +510,7 @@ defineExpose({
             type="button"
             aria-label="取消"
             :disabled="busy"
-            @click="
-              mode = '';
-              err = '';
-            "
+            @click="cancel"
           >
             <X />
           </button>
@@ -507,7 +532,7 @@ defineExpose({
           >
           <label>需求与规格<input v-model="f.spec" /></label
           ><label>最晚下单日期<input type="date" v-model="f.deadline" /></label>
-          <label v-if="!item?.owned"
+          <label v-if="!(mode === '编辑采购' ? editTarget : item)?.owned"
             >关联已有费用（只读参考）<select v-model="f.reference">
               <option value="">暂不关联</option>
               <option
@@ -630,7 +655,9 @@ defineExpose({
           <label>原因<input required v-model="f.reason" /></label
         ></template>
         <p class="warn" v-if="err">{{ err }}</p>
-        <p v-if="reviewed" role="status">已刷新，原输入已保留。请核对最新信息后再提交。</p>
+        <p v-if="reviewed" role="status">
+          已刷新，原输入已保留。请核对最新信息后再提交。
+        </p>
         <button
           v-if="conflict || revision !== s.revision"
           type="button"

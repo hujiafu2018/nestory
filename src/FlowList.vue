@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailBack from "./DetailBack.vue";
 import { computed, ref, watch } from "vue";
 import {
   Search,
@@ -7,7 +8,6 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
-  X,
   ReceiptText,
   Plus,
 } from "lucide-vue-next";
@@ -39,6 +39,9 @@ const props = defineProps<{
   preference: string;
   demo: boolean;
   proofHref: (batch: string) => string;
+  detailId?: string;
+  detailMatches?: boolean;
+  navigateDetail: (id: string) => Promise<boolean>;
 }>();
 const emit = defineEmits<{
   action: [type: string, entry: Entry];
@@ -192,16 +195,18 @@ watch(
     if (value) sort.value = flowSorts[0];
   },
 );
-const { panel, menu, position, current, show, close, toolbar, toolbarHeight } =
-  useListChrome((id) => props.s.entries.find((e) => e.id === id));
+const { panel, menu, position, current, show, close, openDetail, toolbar, toolbarHeight } =
+  useListChrome((id) => props.s.entries.find((e) => e.id === id), {
+    id: () => props.detailId || "", matches: () => props.detailMatches !== false, navigate: props.navigateDetail,
+  });
 const detail = computed(() =>
   current.value ? entryDetails(current.value) : {},
 );
 const dateLabel = (e: Entry) => displayDate(entryDate(e));
-function action(type: string) {
+async function action(type: string) {
   const e = current.value;
   if (!e || props.hide) return;
-  close();
+  if (!(await close())) return;
   emit("action", type, e);
 }
 function viewProof() {
@@ -217,6 +222,7 @@ defineExpose({
 
 <template>
   <div
+    v-show="!detailId"
     class="expense-list flow-list"
     :class="{ 'without-status': !showStatus }"
     :style="{ '--toolbar-height': toolbarHeight + 'px' }"
@@ -330,7 +336,7 @@ defineExpose({
             <ChevronRight class="mobile" />
           </button>
           <button
-            class="desktop dots"
+            class="dots"
             :aria-label="name(e) + ' 流水更多操作'"
             @click="show(e, $event)"
           >
@@ -339,22 +345,12 @@ defineExpose({
         </div>
       </template>
     </section>
-    <dialog
-      ref="panel"
-      :class="{ popup: menu }"
-      :style="menu ? position : {}"
-      aria-label="流水详情"
-      @cancel.prevent="close"
-      @click.self="close"
-    >
-      <div v-if="current" class="drawer">
-        <template v-if="menu"
-          ><button @click="menu = false">查看详情</button></template
-        >
-        <template v-else>
+  </div>
+  <template v-if="detailId">
+    <DetailBack label="返回资金流水" @back="close" />
+    <section v-if="current" class="card page-detail">
           <div class="row heading">
             <h2>{{ name(current) }}</h2>
-            <button aria-label="关闭流水详情" @click="close"><X /></button>
           </div>
           <div class="body">
             <div class="amount-card">
@@ -408,7 +404,37 @@ defineExpose({
               >
             </template>
           </div>
-        </template>
+        <footer
+          v-if="!hide && (current.state !== 'void' || (menu && current.proof))"
+        >
+          <button
+            class="post-action"
+            v-if="current.state === 'pending'"
+            @click="action('确认入账')"
+          >
+            确认入账
+          </button>
+          <button
+            v-if="current.state === 'posted' && current.kind !== 'refund'"
+            @click="action('退款')"
+          >
+            退款
+          </button>
+          <button
+            class="void-action"
+            v-if="current.state !== 'void'"
+            @click="action('作废')"
+          >
+            作废
+          </button>
+        </footer>
+        <small v-if="hide">请先显示金额再操作</small>
+    </section>
+    <section v-else class="card page-detail"><p>该流水不存在或当前项目无权访问。</p></section>
+  </template>
+  <dialog ref="panel" class="popup" :style="position" aria-label="流水更多操作" @cancel.prevent="close" @click.self="close">
+    <div v-if="current && menu" class="drawer">
+      <button @click="openDetail">查看详情</button>
         <footer
           v-if="!hide && (current.state !== 'void' || (menu && current.proof))"
         >
@@ -444,9 +470,8 @@ defineExpose({
           </button>
         </footer>
         <small v-if="hide">请先显示金额再操作</small>
-      </div>
-    </dialog>
-  </div>
+    </div>
+  </dialog>
 </template>
 
 <style scoped src="./budget-list.css"></style>
@@ -487,11 +512,11 @@ defineExpose({
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.flow-list .metric b {
+.metric b {
   min-width: 0;
   text-align: right;
 }
-.flow-list footer :is(button, a) {
+footer :is(button, a) {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -500,19 +525,19 @@ defineExpose({
   background: var(--soft);
   color: var(--accent);
 }
-.flow-list footer .post-action {
+footer .post-action {
   background: var(--primary);
   color: var(--on-primary);
 }
-.flow-list footer .void-action {
+footer .void-action {
   background: var(--danger-bg);
   color: var(--danger-badge);
 }
-.flow-list .popup footer :is(button, a) {
+.popup footer :is(button, a) {
   background: none;
   width: 100%;
 }
-.flow-list .popup footer :is(button, a):hover {
+.popup footer :is(button, a):hover {
   background: var(--soft);
 }
 @media (max-width: 800px) {
