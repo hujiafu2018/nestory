@@ -83,7 +83,7 @@ async function main() {
     "--disable-gpu",
     "--no-first-run",
     "--no-default-browser-check",
-    ...(lan ? ["--no-proxy-server"] : []),
+    ...(lan || process.env.NESTORY_TEST_HOME === "1" || process.env.NESTORY_TEST_CHARTS === "1" ? ["--no-proxy-server"] : []),
     `--user-data-dir=${join(root, "profile")}`,
     `--remote-debugging-port=${dbg}`,
     entryUrl,
@@ -105,7 +105,11 @@ async function main() {
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const id = ++num;
-      pending.set(id, { resolve, reject });
+      const timer = process.env.NESTORY_TEST_CHARTS === "1" ? setTimeout(() => {
+        pending.delete(id);
+        reject(Error("CDP timeout: " + method));
+      }, 15000) : undefined;
+      pending.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value); }, reject: (error) => { clearTimeout(timer); reject(error); } });
       ws.send(JSON.stringify({ id, method, params }));
     });
   ws.onmessage = (e) => {
@@ -113,7 +117,7 @@ async function main() {
     if (x.id) {
       const p = pending.get(x.id);
       pending.delete(x.id);
-      x.error ? p.reject(x.error) : p.resolve(x.result);
+      if (p) x.error ? p.reject(x.error) : p.resolve(x.result);
     } else if (x.method === "Page.javascriptDialogOpening")
       void call("Page.handleJavaScriptDialog", { accept: acceptDialogs });
     else if (x.method === "Runtime.exceptionThrown")
@@ -169,6 +173,12 @@ async function main() {
   const saved = () => until(() => ev('!document.querySelector(".mask")'));
   await call("Page.enable");
   await call("Runtime.enable");
+  if (process.env.NESTORY_TEST_PRICE === "1") await call("Page.navigate", {url:entryUrl});
+  if (process.env.NESTORY_TEST_CHARTS === "1" || process.env.NESTORY_TEST_HOME === "1") {
+    // Edge can briefly expose an about:blank target during first-run startup.
+    if (!(await ev("location.href")).startsWith(testUrl))
+      await ev(`location.href=${JSON.stringify(entryUrl)}`);
+  }
 
   if (!pages) {
     if (lan) await call("Page.navigate", { url: testUrl });
@@ -203,17 +213,20 @@ async function main() {
         await ev("document.documentElement.scrollWidth<=innerWidth"),
         label + " " + width,
       );
+      if (label.includes("chart") || label.includes("columns")) {
+        assert.ok(await ev(`Array.from(document.querySelectorAll('.expense-chart-surface')).every(x=>{const svg=x.querySelector('svg'),v=x.parentElement;return !!svg && svg.getBoundingClientRect().width>=x.clientWidth-2 && svg.getBoundingClientRect().height>=x.clientHeight-2 && v.getBoundingClientRect().right<=innerWidth})`), label + " chart size " + width);
+      }
       if (await ev('!!document.querySelector(".profile-drawer[open]")')) {
         assert.ok(await ev('(()=>{const d=document.querySelector(".profile-drawer"),b=d.querySelector(".drawer-body");return b.scrollWidth<=b.clientWidth && (innerWidth<=800?d.clientWidth===innerWidth:d.clientWidth<innerWidth && d.getBoundingClientRect().right===innerWidth)})()'),label + " panel " + width);
       }
-      if (label === "overview budget summary") {
+      if (label === "overview budget summary" || label === "overview demo") {
         if(process.env.NESTORY_HOME_IMAGES){
           const shot = await call("Page.captureScreenshot",{format:"png"});
           require("node:fs").writeFileSync(join(process.env.NESTORY_HOME_IMAGES,"home-"+width+".png"),Buffer.from(shot.data,"base64"));
         }
-        assert.equal(await ev("Array.from(document.querySelectorAll('.home-recent .recent-flow')).filter(x=>x.offsetWidth).length"),width<=800?3:5);
-        assert.equal(await ev("getComputedStyle(document.querySelector('.home-numbers')).gridTemplateColumns.split(' ').length"),width<=800?2:4);
-        assert.equal(await ev("Array.from(document.querySelectorAll('.quick>button')).filter(x=>x.offsetWidth).length"),width<=800?4:6);
+        assert.equal(await ev("Array.from(document.querySelectorAll('.home-recent .recent-flow')).filter(x=>x.offsetWidth).length"),label === "overview demo" ? 1 : width<=800?3:5);
+        assert.equal(await ev("document.querySelectorAll('.home-numbers button').length"),3);
+        assert.equal(await ev("Array.from(document.querySelectorAll('.quick>button')).filter(x=>x.offsetWidth).length"),4);
       }
       if (label === "space form") {
         assert.ok(await ev(`[...document.querySelectorAll(".sheet input, .sheet button")].every(el=>{
@@ -309,6 +322,7 @@ async function main() {
     }
     await click("记日志");
     await fill("施工内容", "多图现场测试");
+    await fill("发现问题（选填，自动创建整改）", "墙面开裂测试");
     await checkMultiPhotoDraft();
     if (!pages) {
       // An old service rejects the new route rather than accepting a text-only log.
@@ -324,6 +338,12 @@ async function main() {
     await ev('document.querySelector(".active .construction-stage").click()');
     await until(()=>has("多图现场测试"));
     await checkSavedPhotos();
+    assert.equal(await ev('Array.from(document.querySelectorAll(".entry")).filter(e=>["多图现场测试","墙面开裂测试","待整改"].every(t=>e.innerText.includes(t))).length'),1);
+    await ev('document.querySelector(".work-tabs button:last-child").click()');
+    await until(()=>has("墙面开裂测试"));
+    await checkSavedPhotos();
+    await click("施工日志");
+    await until(()=>has("多图现场测试"));
     // Repair a previous text-only log, without adding another record or altering its content.
     await click("记日志");
     await fill("施工内容", "缺图记录测试");
@@ -418,6 +438,68 @@ async function main() {
     assert.deepEqual(await layout(), before, "standalone form closed");
     console.log("UI01 OK: short/long pages, repeated drawer and nested form, 375/390/430/1350 widths");
   }
+  async function checkPageScroll() {
+    await click("采购");
+    await click("供应商与资料");
+    await until(() => has("暂无资料"));
+    const attach = (large = false) => ev(`(() => {
+      const files = new DataTransfer();
+      files.items.add(new File([${large ? 'new Uint8Array(4194305)' : '"%PDF-1.4\\n%%EOF"'}], "test.pdf", {type: "application/pdf"}));
+      const input = document.querySelector('.records input[type=file]');
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    for (let i = 0; i < 12; i++) {
+      await click("新增资料");
+      await fill("类型", "合同");
+      await fill("名称", "滚动稳定性测试合同" + i);
+      if (i === 0) {
+        await attach(true);
+        await click("保存");
+        await until(() => has("请上传不超过 4 MB"));
+      }
+      await attach();
+      await ev("document.querySelector('.records .primary').click();document.querySelector('.records .primary').click()");
+      await saved();
+      await until(() => ev(`document.querySelectorAll('.records details').length === ${i + 1}`));
+    }
+    const layout = () => ev(`(() => {
+      return ['header .wrap', 'header nav', 'main', '.records', '.records .scroll'].map(selector => {
+        const {left, width} = document.querySelector(selector).getBoundingClientRect();
+        return {left, width};
+      }).concat(document.body.clientWidth);
+    })()`);
+    const isLong = () => ev("document.documentElement.scrollHeight > innerHeight");
+    for (const width of [375, 390, 430, 1350]) {
+      await call("Emulation.setDeviceMetricsOverride", {width, height: 900, deviceScaleFactor: 1, mobile: false});
+      await click("合同");
+      await until(isLong);
+      const before = await layout();
+      for (const tab of ["供应商", "发票", "质保凭证"]) {
+        await click(tab);
+        await until(() => has("没有匹配的资料"));
+        assert.equal(await isLong(), false, `short page ${tab} ${width}`);
+        assert.deepEqual(await layout(), before, `empty tab ${tab} ${width}`);
+        await click("清空筛选");
+        await until(isLong);
+        assert.deepEqual(await layout(), before, `clear filter ${width}`);
+      }
+      await ev(`(() => { const input = document.querySelector('.records input[type=search]'); input.value = '无匹配测试'; input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+      await until(() => has("没有匹配的资料"));
+      assert.equal(await isLong(), false);
+      assert.deepEqual(await layout(), before, `empty search ${width}`);
+      await click("新增资料");
+      await click("取消");
+      await saved();
+      assert.deepEqual(await layout(), before, `return from modal ${width}`);
+      await click("清空筛选");
+      await until(isLong);
+      assert.deepEqual(await layout(), before, `restored list ${width}`);
+      assert.ok(await ev("document.documentElement.scrollWidth <= innerWidth"));
+    }
+    assert.deepEqual(errors, []);
+    console.log("UI03 OK: records long/empty tabs, search, modal return, invalid file and repeat submit; 375/390/430/1350 widths");
+  }
   async function checkTimeline() {
     await click("施工");
     await ev(`(() => {
@@ -498,6 +580,42 @@ async function main() {
       assert.equal(await ev(field + ".selectedIndex"), touch ? 0 : 1);
       if (!touch) await click("重置");
     }
+  }
+  async function checkPriceSelection() {
+    await click("采购");
+    await click("新增采购");
+    await fill("采购名称", "定价状态测试");
+    await click("保存"); await saved();
+    const open = async () => {
+      const selector = '.purchase-list .expense .name[title="定价状态测试"]';
+      await until(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})?.offsetWidth`));
+      await ev(`document.querySelector(${JSON.stringify(selector)}).closest('button').click()`);
+    };
+    await open();
+    await click("添加方案"); await fill("方案名称","未报价方案");
+    await ev("document.querySelector('.sheet .primary').click();document.querySelector('.sheet .primary').click()");
+    await saved(); await until(()=>has("未定价，无法选定"));
+    assert.ok(await has("定价状态测试 · 待选购"));
+    assert.equal(await ev(`Array.from(document.querySelectorAll('.matrix button')).filter(x=>x.textContent.trim()==='选定方案').length`),0);
+    await checkWidths("unpriced purchase");
+    await click("返回清单");
+    const chip = async label => ev(`Array.from(document.querySelectorAll('.purchase-list .chips button')).find(x=>x.textContent.trim().startsWith(${JSON.stringify(label)})).click()`);
+    await chip("已选定");
+    assert.equal(await ev(`!!document.querySelector('.purchase-list .expense .name[title="定价状态测试"]')`),false);
+    await chip("待选购"); await open();
+    await click("添加方案"); await fill("方案名称","取消报价");
+    await ev("document.querySelector('.sheet [aria-label=取消]').click()"); await saved();
+    await click("添加方案"); await fill("方案名称","零元报价"); await fill("含费总价（元）","0");
+    await click("保存"); await saved(); await until(()=>has("定价状态测试 · 比价中"));
+    await click("选定方案"); await fill("原因","已报价");
+    await ev("document.querySelector('.sheet .primary').click();document.querySelector('.sheet .primary').click()");
+    await saved(); await until(()=>has("定价状态测试 · 已选定"));
+    await checkWidths("priced purchase");
+    await click("返回清单"); await chip("已选定"); await open();
+    await until(()=>has("定价状态测试 · 已选定"));
+    assert.deepEqual(errors,[]);
+    console.log("PUR06 OK: unpriced state, filtering, zero price, duplicate submission, cancel/return, 375/390/430/1350 widths");
+    await Promise.race([call("Browser.close"), delay(1500)]);
   }
   async function checkPurchaseParameters() {
     const set = (label, value) =>
@@ -851,14 +969,87 @@ async function main() {
     await Promise.race([call("Browser.close"), delay(1500)]);
   }
   if (pages) {
+    if (process.env.NESTORY_TEST_PRICE === "1") { await checkPriceSelection(); return; }
     if (process.env.NESTORY_TEST_ROUTES === "1") { await checkRouting(); return; }
+    if (process.env.NESTORY_TEST_CHARTS === "1") {
+      const chart = (kind) => until(() => ev(`(()=>{const c=document.querySelector('.expense-chart[data-kind="${kind}"]');return !!c?.querySelector('svg') && !c.querySelector('.warn')})()`));
+      const color = (kind, token) => ev(`(()=>{const c=document.querySelector('.expense-chart[data-kind="${kind}"]');const fill=getComputedStyle(c).getPropertyValue('--${token}').trim().toLowerCase();return [...c.querySelectorAll('svg [fill]')].some(e=>e.getAttribute('fill').toLowerCase()===fill)})()`);
+      const fixture = async (change) => {
+        await ev("(()=>{const key='nestory:pages-demo:v1',data=JSON.parse(localStorage.getItem(key)),p=data.projects[0];"+change+";localStorage.setItem(key,JSON.stringify(data))})()");
+        await call("Page.reload");
+        await until(()=>ev("!!document.querySelector('.insights')"));
+      };
+      await click("预算");
+      await click("费用分析");
+      await chart("share");
+      await chart("monthly");
+      await checkWidths("share columns");
+      assert.ok(await color("share","accent"));
+      assert.ok(await ev(`document.querySelector('.expense-chart[data-kind=share] svg').textContent.includes('100.0%')`));
+      await ev(`document.querySelector('.expense-chart[data-kind=share]').scrollIntoView({block:'center'})`);
+      await delay(100);
+      const bar = await ev(`(()=>{const c=document.querySelector('.expense-chart[data-kind=share]'),fill=getComputedStyle(c).getPropertyValue('--accent').trim().toLowerCase();const r=[...c.querySelectorAll('svg [fill]')].filter(e=>e.getAttribute('fill').toLowerCase()===fill).map(e=>e.getBoundingClientRect()).find(r=>r.width>4&&r.height>4);return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+      await call("Input.dispatchMouseEvent", {type:"mouseMoved",...bar});
+      await until(()=>has("付款 ¥18,000.00 · 退款 ¥0.00"));
+      await call("Input.dispatchMouseEvent", {type:"mouseMoved",x:2,y:2});
+      await ev(`document.querySelector('.expense-chart[data-kind=share] summary').click()`);
+      assert.ok(await has("净支出 ¥18,000.00 · 100.0%"));
+      assert.ok(await has("付款 ¥18,000.00 · 退款 ¥0.00"));
+      await ev(`document.querySelector('.expense-chart[data-kind=share] summary').click()`);
+      // Theme mutation while charts are mounted must repaint the SVG.
+      await ev(`document.querySelector('.shell').classList.add('dark');document.querySelector('.shell').dataset.theme='blue'`);
+      await until(()=>color("share","accent"));
+      await checkWidths("dark share columns");
+      await ev(`document.querySelector('.shell').classList.remove('dark');document.querySelector('.shell').dataset.theme='forest'`);
+      await fixture("p.expenses[0].confirmed=5000000;p.expenses[2].plan=null");
+      await chart("share");
+      await click("预算偏差");
+      await chart("deviation");
+      assert.ok(await color("deviation","danger"));
+      assert.ok(await color("deviation","success"));
+      assert.ok(await ev(`document.querySelector('.expense-chart[data-kind=deviation] svg').textContent.includes('待补计划')`));
+      await checkWidths("signed columns");
+      if (process.env.NESTORY_CHART_IMAGE) {
+        await ev(`document.querySelector('.insights').scrollIntoView({block:'start'})`);
+        await delay(150);
+        const shot = await call("Page.captureScreenshot",{format:"png"});
+        require("node:fs").writeFileSync(process.env.NESTORY_CHART_IMAGE,Buffer.from(shot.data,"base64"));
+      }
+      await click("净支出占比");
+      await chart("share");
+      await click("预算偏差");
+      await chart("deviation");
+      await ev(`document.querySelector('[aria-label=隐藏金额]').click()`);
+      await until(()=>has("请先显示金额，再查看分析或核验报价"));
+      assert.equal(await ev(`document.querySelectorAll('.expense-chart').length`),0);
+      await ev(`document.querySelector('[aria-label=显示金额]').click()`);
+      await chart("deviation");
+      await click("预算明细");
+      await until(()=>ev(`!document.querySelector('.expense-chart')`));
+      await ev("history.back()");
+      await chart("share");
+      await fixture("p.entries=[];p.expenses.forEach(x=>x.plan=null)");
+      await chart("amount");
+      assert.ok(await has("净支出合计为零"));
+      assert.ok(await has("暂无已入账且有交易日期的流水"));
+      await click("预算偏差");
+      await until(()=>has("暂无已填写计划的分类"));
+      assert.equal(await ev(`document.querySelectorAll('.expense-chart').length`),0);
+      await fixture("p.expenses=[]");
+      await until(()=>has("添加费用后可查看分类占比和预算偏差"));
+      await checkWidths("empty chart");
+      assert.deepEqual(errors,[]);
+      console.log("UI04 Pages charts OK: share, signed deviation, missing plan, zero total, monthly, theme, hide, back, all widths and empty state");
+      await Promise.race([call("Browser.close"),delay(1500)]);
+      return;
+    }
     if(process.env.NESTORY_TEST_TOOLS==="1"){
       await click("预算");
       await click("费用分析");
-      await until(()=>has("月度净支出"));
+      await until(()=>ev("!!document.querySelector('.expense-chart[data-kind=share] svg') && !!document.querySelector('.expense-chart[data-kind=monthly] svg')"));
       await checkWidths("analysis");
       await click("预算偏差");
-      await until(()=>ev("document.querySelectorAll('.insights .offset').length===3"));
+      await until(()=>ev("!!document.querySelector('.expense-chart[data-kind=deviation] svg')"));
       await checkWidths("deviation");
       await ev("document.querySelectorAll('.budget-content>.scroll button')[2].click()");
       await until(()=>has("关闭计划"));
@@ -919,12 +1110,27 @@ async function main() {
     }
     if (process.env.NESTORY_TEST_HOME === "1") {
       await until(() => has("采购概况"));
+      await checkWidths("overview demo");
+      await ev("document.querySelector('.home-money [aria-label=隐藏金额]').click()");
+      assert.ok(await ev("!document.querySelector('.home-money').innerText.includes('¥') && !document.querySelector('.allocation')"));
+      await ev("document.querySelector('.home-money [aria-label=显示金额]').click()");
+
       const fixture = async (change) => {
         await ev("(()=>{const k='nestory:pages-demo:v1',data=JSON.parse(localStorage.getItem(k)),p=data.projects[0];"+change+";localStorage.setItem(k,JSON.stringify(data))})()");
         await call("Page.reload");
         await until(() => has("采购概况"));
       };
       await fixture("p.plans=Array.from({length:5},(_,i)=>({...p.plans[0],id:'plan'+i,day:'2020-01-0'+(5-i)}));p.purchases[0].deadline='2020-01-01'");
+      await fixture("p.expenses.forEach(e=>e.confirmed=e.plan);p.construction.stages=['拆改','水电','泥瓦','木工','油漆','安装'].map((name,i)=>({id:'stage'+i,name,order:i,status:i<2?'completed':i===2?'active':'planned',progress:i<2?100:i===2?45:0}))");
+      assert.ok(await ev("!!document.querySelector('.allocation') && document.querySelectorAll('.stage-track i').length===6"));
+      await checkWidths("overview demo");
+      await ev("localStorage.dark='true'");
+      await fixture("for(let i=1;i<=5;i++)p.entries.push({...p.entries[0],id:'extra'+i,batch:'extra'+i,amount:100*i})");
+      assert.ok(await ev("!!document.querySelector('.shell.dark .allocation')"));
+      await checkWidths("overview budget summary");
+      await ev("document.querySelector('.home-money [aria-label=隐藏金额]').click()");
+      assert.ok(await ev("!document.querySelector('.allocation') && !document.querySelector('.overview').innerText.includes('¥')"));
+      await ev("document.querySelector('.home-money [aria-label=显示金额]').click()");
       const countTasks = () => ev("document.querySelectorAll('.home-tasks .line').length");
       const checkHomeLayout = async () => {
         for (const width of [375, 390, 430, 801, 1350]) {
@@ -933,51 +1139,90 @@ async function main() {
           });
           await delay(80);
           const layout = await ev(`(() => {
-            const sections = [".hero", ".home-tasks", ".home-money", ".quick", ".home-purchases", ".home-recent"]
+            const sections = [".hero", ".home-dashboard", ".home-purchases", ".home-recent"]
               .map(selector => document.querySelector(".overview " + selector))
               .filter(Boolean).map(section => section.getBoundingClientRect());
+            const card = document.querySelector('.home-tasks');
+            const list = card.querySelector('.home-task-list');
+            const title = card.querySelector('h2');
+            const top = title.getBoundingClientRect().top;
+            list.scrollTop = list.scrollHeight;
             return {
+              height: card.offsetHeight,
+              leftHeight: document.querySelector('.home-left').offsetHeight,
+              scrolled: list.scrollTop > 0,
+              titleFixed: title.getBoundingClientRect().top === top,
+              split: document.querySelector('.home-tasks').getBoundingClientRect().left > document.querySelector('.home-money').getBoundingClientRect().right,
               stacked: sections.every((rect, i) => Math.abs(rect.left-sections[0].left)<1 && Math.abs(rect.width-sections[0].width)<1 && (!i || rect.top>sections[i-1].bottom)),
               columns: getComputedStyle(document.querySelector(".purchase-counts")).gridTemplateColumns.split(" ").length,
               overflow: document.documentElement.scrollWidth>innerWidth
             };
           })()`);
           assert.equal(layout.overflow, false, "overview overflow " + width);
+          assert.equal(layout.split, width > 800);
+          assert.equal(layout.height, width > 800 ? layout.leftHeight : 300);
+          assert.ok(layout.titleFixed);
+          if (await countTasks() >= 6) assert.ok(layout.scrolled);
+          if (await countTasks() <= 1) assert.ok(!layout.scrolled);
           assert.ok(layout.stacked, "overview section order and width " + width);
           assert.equal(layout.columns, width > 800 ? 8 : 4, "purchase columns " + width);
         }
       };
-      assert.equal(await countTasks(),3);
-      await checkHomeLayout();
+      assert.ok(await countTasks() >= 6);
       assert.ok(await ev("document.querySelector('.home-tasks .line').innerText.includes('已逾期 2020-01-01')"));
-      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
-      assert.ok(await countTasks()>=6);
       await checkHomeLayout();
-      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
-      assert.equal(await countTasks(),3);
-      await ev("document.querySelector('.home-tasks [aria-expanded]').click()");
       await ev("[...document.querySelectorAll('.home-tasks .line')].find(b=>b.innerText.includes('最晚下单')).click()");
       await until(()=>has("返回清单"));
       await click("总览");
-      assert.equal(await countTasks(),3);
+      assert.ok(await countTasks() >= 6);
       for (const count of [3, 2, 1]) {
         await fixture("p.plans=p.plans.slice(0,"+count+");p.purchases[0].deadline=''");
         assert.equal(await countTasks(), count);
         await checkHomeLayout();
       }
       await fixture("p.plans=[];p.purchases=[];p.offers=[];p.entries=[];p.construction.inspections=[];p.construction.issues=[]");
-      await until(()=>has("暂无待处理事项"));
+      await until(() => ev("document.querySelector('.home-task-list')?.innerText.trim() === ''"));
       await checkHomeLayout();
       await checkWidths("overview empty");
+      await ev("document.querySelector('.overview .quick button').click()");
+      await until(() => ev("!!document.querySelector('.sheet select')"));
+      await fill("金额（元）", "-1");
+      await click("确认付款");
+      await until(() => ev("!!document.querySelector('.sheet .warn')"));
+      const homeEntryCount = () => ev("JSON.parse(localStorage.getItem('nestory:pages-demo:v1')).projects[0].entries.length");
+      assert.equal(await homeEntryCount(), 0);
+      await fill("金额（元）", "10");
+      await ev("(()=>{const f=document.querySelector('.sheet');f.requestSubmit();f.requestSubmit()})()");
+      await saved();
+      assert.equal(await homeEntryCount(), 1);
+      await fixture("const e=p.expenses[0];e.plan=10000;e.confirmed=12345;p.expenses=[e,{...e,id:'other',name:'其他',confirmed:10000}];p.construction.stages.forEach((s,i)=>{s.required=i<3;s.end=i<3?'2020-01-01':'2099-01-01'})");
+      const taskText = () => ev("document.querySelector('.home-task-list').innerText");
+      assert.equal(await countTasks(), 4);
+      for (const label of ["预计超支","分类超支","泥瓦 · 施工延期","泥瓦 · 待验收","¥23.45"])
+        assert.ok((await taskText()).includes(label), label);
+      await checkHomeLayout();
+      await ev("document.querySelector('.home-money [aria-label=隐藏金额]').click()");
+      assert.ok(!(await taskText()).includes("¥"));
+      await ev("document.querySelector('.home-money [aria-label=显示金额]').click()");
+      for (const [label,path] of [["待验收","/inspection"],["施工延期","/logs"],["预计超支","/budget/details/detail"],["分类超支","/budget/analysis"]]) {
+        await ev("[...document.querySelectorAll('.home-tasks .line')].find(b=>b.innerText.includes('"+label+"')).click()");
+        await until(()=>ev("location.hash.includes('"+path+"')"));
+        await ev("history.back()");
+        await until(()=>has("采购概况"));
+      }
+      await fixture("p.expenses[0].plan=null;p.construction.stages[2].end=null;p.construction.inspections=[{id:'check',stage:'stage2',items:[],status:'draft'}]");
+      assert.equal(await countTasks(),1);
+      assert.ok((await taskText()).includes("未完成验收"));
       await fixture("p.permission={role:'viewer',finance:true}");
       assert.equal(await ev("!!document.querySelector('.overview .quick')"),false);
       assert.deepEqual(errors,[]);
-      console.log("H02, H04 OK");
+      console.log("H02, H05, H06 OK");
       await Promise.race([call("Browser.close"),delay(1500)]);
       return;
     }
     if (process.env.NESTORY_TEST_MODAL_SCROLL === "1") {
       await checkModalScroll();
+      await checkPageScroll();
       await Promise.race([call("Browser.close"), delay(1500)]);
       return;
     }
@@ -1007,31 +1252,26 @@ async function main() {
     await until(() => ev('!!document.querySelector(".home-recent")'));
     const metricValues = () =>
       ev(
-        "[...document.querySelectorAll('.budget-metrics .stats button b, .home-numbers button:not(:first-child) b')].map(e=>e.textContent.trim())",
+        "[...document.querySelectorAll('.budget-metrics .stats button b, .home-numbers button b')].map(e=>e.textContent.trim())",
       );
     const metricLabels = () =>
       ev(
-        "[...document.querySelectorAll('.budget-metrics .stats button, .home-numbers button:not(:first-child)')].map(e=>e.textContent.replace(e.querySelector('b').textContent,'').trim())",
+        "[...document.querySelectorAll('.budget-metrics .stats button, .home-numbers button')].map(e=>e.textContent.replace(e.querySelector('b').textContent,'').trim())",
       );
-    const overviewMetrics = await metricValues();
-    assert.deepEqual(overviewMetrics, [
-      "¥134,300.00",
-      "¥18,000.00",
-      "¥110,500.00",
-    ]);
     const checkSummary = async () => {
-      assert.deepEqual(await metricLabels(), ["预计支出", "已支出", "待付款"]);
-      assert.deepEqual(await metricValues(), overviewMetrics);
-      assert.equal(
-        await ev(
-          "document.querySelector('.budget-metrics .row strong, .home-numbers button:first-child span').firstChild.textContent.trim()",
-        ),
-        "剩余预算",
-      );
+      if (await ev("!!document.querySelector('.home-money')")) {
+        assert.deepEqual(await metricLabels(), ["净已付", "待支付", "未分配"]);
+        assert.deepEqual((await metricValues()).slice(0,2), ["¥18,000.00", "¥110,500.00"]);
+        assert.ok(await has("预计结余"));
+      } else {
+        assert.deepEqual(await metricLabels(), ["预计支出", "已支出", "待付款"]);
+        assert.deepEqual(await metricValues(), ["¥134,300.00", "¥18,000.00", "¥110,500.00"]);
+        assert.ok(await has("剩余预算"));
+      }
     };
     await checkSummary();
     await checkWidths("overview budget summary");
-    assert.equal(await ev("document.querySelector('.home-numbers em').innerText"),"预计超支");
+    assert.equal(await ev("document.querySelector('.balance small').innerText"),"预计超支");
     await ev("document.querySelector('.purchase-counts button:nth-child(2)').click()");
     await until(()=>ev("document.querySelector('[aria-label=状态筛选] [aria-pressed=true]')?.textContent.includes('待选购')"));
     await click("总览");
@@ -1057,8 +1297,8 @@ async function main() {
         await click(source);
         await checkSummary();
         await ev(
-          "document.querySelectorAll('.budget-metrics .stats button, .home-numbers button:not(:first-child)')[" +
-            i +
+          "document.querySelectorAll('.budget-metrics .stats button, .home-numbers button')[" +
+            (source === "总览" ? [2,0,1][i] : i) +
             "].click()",
         );
         assert.equal(
@@ -1558,7 +1798,37 @@ async function main() {
   }
   if (process.env.NESTORY_TEST_MODAL_SCROLL === "1") {
     await checkModalScroll();
+    await checkPageScroll();
     await Promise.race([call("Browser.close"), delay(1500)]);
+    return;
+  }
+  if (process.env.NESTORY_TEST_PRICE === "1") { await checkPriceSelection(); return; }
+  if (process.env.NESTORY_TEST_CHARTS === "1") {
+    await click("预算");
+    await click("费用分析");
+    await until(()=>has("添加费用后可查看分类占比和预算偏差"));
+    await checkWidths("empty analysis");
+    await click("预算明细");
+    await click("添加首个预算分类");
+    await fill("名称", "测试分析分类");
+    await click("确认分类");
+    await saved();
+    await click("新增费用");
+    await fill("名称", "测试分析费用");
+    await ev("(()=>{const e=document.querySelectorAll('.sheet input[inputmode=decimal]')[2];e.value='100';e.dispatchEvent(new Event('input',{bubbles:true}))})()");
+    await click("确认新增费用");
+    await saved();
+    await click("费用分析");
+    await until(()=>ev("!!document.querySelector('.expense-chart[data-kind=amount] svg')"));
+    await checkWidths("zero net chart");
+    await click("预算偏差");
+    await until(()=>has("暂无已填写计划的分类"));
+    await click("预算明细");
+    await ev("history.back()");
+    await until(()=>ev("!!document.querySelector('.expense-chart[data-kind=amount] svg')"));
+    assert.deepEqual(errors,[]);
+    console.log("UI04 local charts OK: empty, zero amount, missing plan, all widths and history return");
+    await Promise.race([call("Browser.close"),delay(1500)]);
     return;
   }
   if (process.env.NESTORY_TEST_PARAMETERS === "1") {

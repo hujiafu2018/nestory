@@ -2,7 +2,7 @@
 import DetailBack from "./DetailBack.vue";
 import { useDraft, restoreScroll } from "./useDraft";
 import { today } from "./businessDate.mjs";
-import { actions, labels, purchaseStage } from "../progress.mjs";
+import { actions, labels, purchaseStage, isPriced, priceRequired } from "../progress.mjs";
 import { displayDate } from "./listChrome";
 import { status as paymentStatus, type Expense } from "./budgetView";
 import { uuid } from "./uuid.mjs";
@@ -17,6 +17,7 @@ type Purchase = Base & {
   owned: string;
   selected: string;
   progress?: string | null;
+  price_pending?: number;
   reason: string;
   deadline: string;
 };
@@ -116,8 +117,9 @@ const expensesById = computed(
   () => new Map(props.s.expenses.map((x) => [x.id, x])),
 );
 const current = computed(() => offers(focus.value));
-const selected = (x: Purchase) => offers(x.id).find((o) => o.id === x.selected);
-const stage = (x: Purchase) => purchaseStage(x, offers(x.id).length > 0);
+const selected = (x: Purchase) => offers(x.id).find((o) => o.id === x.selected && (x.progress || isPriced(o.total)));
+const stage = (x: Purchase) => purchaseStage(x, offers(x.id));
+const progressTitle = (to: string) => to === "waiting" ? "待选购" : labels[to];
 const room = (x: Purchase) => spacesById.value.get(x.space) || "全屋公共";
 const expense = (x: Purchase) => expensesById.value.get(x.owned || x.reference);
 function payment(x: Purchase) {
@@ -217,6 +219,10 @@ function open(m: string, o?: Offer, row?: Purchase) {
     err.value = "请先关闭金额隐藏";
     return;
   }
+  if (m === "选定方案" && !isPriced(o?.total)) {
+    err.value = priceRequired;
+    return;
+  }
   err.value = "";
   conflict.value = reviewed.value = false;
   mode.value = m;
@@ -284,13 +290,14 @@ async function submit() {
     };
     if (m === "更新采购进度") {
       path += "/progress";
-      body = { to: v.to, offer: v.offer, reason: "采购进度：" + labels[v.to] };
+      body = { to: v.to, offer: v.offer, reason: "采购进度：" + progressTitle(v.to) };
     } else if (m === "添加方案") {
       path += "/offers";
       body = { ...v, params: serializeParameters() };
       if (v.mode === "direct") body.total = props.cents(v.total);
       else for (const k of Object.keys(fees)) body[k] = props.cents(v[k]);
     } else if (m === "选定方案" || m === "确认费用") {
+      if (!isPriced(target.value?.total)) throw new Error(priceRequired);
       path += m === "选定方案" ? "/select" : "/apply";
       body = {
         offer: v.offer,
@@ -356,9 +363,9 @@ defineExpose({
           {{ room(item) }} {{ item.spec }}
           {{ item.deadline ? " · 最晚下单 " + displayDate(item.deadline) : "" }}
         </p>
-        <div v-if="item.selected" class="actions progress-actions">
+        <div v-if="selected(item)" class="actions progress-actions">
           <button
-            v-for="action in actions(item)"
+            v-for="action in actions(item, selected(item)?.total)"
             :key="action.to"
             :class="{ on: !action.undo }"
             @click="advance(action.to)"
@@ -422,7 +429,7 @@ defineExpose({
                   <th>对比项</th>
                   <th v-for="o in visible">
                     {{ o.name
-                    }}<small v-if="o.id === item.selected">✓ 已选定</small>
+                    }}<small v-if="o.id === selected(item)?.id">✓ 已选定</small>
                   </th>
                 </tr>
               </thead>
@@ -486,12 +493,12 @@ defineExpose({
                   <th>决策</th>
                   <td v-for="o in visible">
                     <button
-                      v-if="item.selected !== o.id && !item.progress"
+                      v-if="selected(item)?.id !== o.id && !item.progress && isPriced(o.total)"
                       class="on"
                       @click="open('选定方案', o)"
                     >
                       选定方案</button
-                    ><Check v-else-if="item.selected === o.id" /><span v-else
+                    ><Check v-else-if="selected(item)?.id === o.id" /><span v-else-if="!isPriced(o.total)">未定价，无法选定</span><span v-else
                       >—</span
                     >
                   </td>
@@ -517,7 +524,7 @@ defineExpose({
         </div>
         <template v-if="mode === '更新采购进度' && item">
           <h2>{{ item.name }} · {{ selected(item)?.name }}</h2>
-          <p>{{ stage(item) }} → {{ labels[f.to] }}</p>
+          <p>{{ stage(item) }} → {{ progressTitle(f.to) }}</p>
           <p>仅记录采购进度，不会向商家下单或变更预算、付款及施工记录。</p>
         </template>
         <template v-else-if="mode.includes('采购')">

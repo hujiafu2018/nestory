@@ -50,32 +50,12 @@
 .insights .row b {
   min-width: 0;
 }
-.insights .meter {
-  height: 8px;
-  border-radius: 8px;
-  background: var(--soft);
-  margin: 10px 0;
-  overflow: hidden;
-}
-.insights .meter i {
-  height: 100%;
-  background: var(--accent);
-  display: block;
-  border-radius: inherit;
-}
-.insights .meter .negative {
-  background: var(--muted);
-}
-.trend,
 .record-tools {
   display: grid;
   grid-template-columns: auto minmax(28px, 1fr) auto;
   align-items: center;
   gap: 12px;
   padding: 8px 0;
-}
-.trend b {
-  max-width: 40vw;
 }
 .record-tools {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -166,19 +146,78 @@ form button:disabled {
   }
 }
 
-.insights .meter.offset {
-  position: relative;
-}
-.insights .offset i {
-  position: absolute;
-}
-.insights .offset:after {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 1px;
-  background: var(--muted);
-}
 .insights .scroll {
   margin-top: 12px;
+}
+.expense-chart {
+  min-width: 0;
+  max-width: 100%;
+  margin: 14px 0 0;
+}
+.expense-chart-viewport {
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.expense-chart-surface {
+  width: 100%;
+  height: 330px;
+}
+.expense-chart-surface svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.expense-chart-hint {
+  display: block;
+  margin: 6px 0;
+}
+.expense-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+.expense-chart-legend small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.expense-chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--danger);
+}
+.expense-chart-legend .chart-under {
+  background: var(--success);
+}
+.expense-chart-details {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+}
+.expense-chart-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+}
+.expense-chart-detail {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.expense-chart-detail:last-child {
+  border-bottom: 0;
+}
+.insights h2.expense-monthly-title {
+  margin-top: 24px;
+}
+@media (max-width: 800px) {
+  .expense-chart-surface {
+    height: 290px;
+  }
 }

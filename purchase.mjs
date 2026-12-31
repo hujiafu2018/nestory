@@ -1,4 +1,4 @@
-import { transition } from "./progress.mjs";
+import { transition, isPriced, priceRequired } from "./progress.mjs";
 export const migration = `
 CREATE TABLE IF NOT EXISTS purchases(
  p TEXT REFERENCES projects NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,space TEXT,
@@ -31,9 +31,12 @@ export function purchase({
   check(!op || ["offers", "select", "apply", "progress"].includes(op), "路径错误", 404);
   const item = id ? obj("purchases", p, id) : null;
   if (op === "progress") {
-    const progress = transition(item, b, check);
-    run("update purchases set progress=? where p=? and id=?", progress, p, id);
-    return {before:item, after:{...item, progress}};
+    const total = item?.selected ? obj("offers", p, item.selected).total : null;
+    const progress = transition(item, b, check, total);
+    if (b.to === "waiting")
+      run("update purchases set progress=null,selected=null,reason=null,price_pending=1 where p=? and id=?", p, id);
+    else run("update purchases set progress=? where p=? and id=?", progress, p, id);
+    return {before:item, after:obj("purchases", p, id)};
   }
   if (!op) {
     const space = b.space || null,
@@ -138,6 +141,7 @@ export function purchase({
       total,
       JSON.stringify(d),
     );
+    if (isPriced(total)) run("update purchases set price_pending=0 where p=? and id=?", p, id);
     return { before: null, after: { ...d, total, item: id, name: b.name } };
   }
   const offer = obj("offers", p, b.offer);
@@ -145,8 +149,9 @@ export function purchase({
   check(reason, "请填写原因");
   if (op === "select") {
     check(!item.progress, "请先撤回至已选定再更换方案");
+    check(isPriced(offer.total), priceRequired);
     run(
-      "update purchases set selected=?,reason=? where p=? and id=?",
+      "update purchases set selected=?,reason=?,price_pending=0 where p=? and id=?",
       b.offer,
       reason,
       p,

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDemoApi, DEMO_STORAGE_KEY } from "../src/demo.mjs";
+import { purchaseStage } from "../progress.mjs";
 function storage() {
   const items = new Map();
   return {
@@ -19,6 +20,48 @@ const fixture = async () => {
     api.request(path + subpath, body, method, key, (await snap()).revision);
   return { api, store, path, snap, write };
 };
+test("PUR06 Pages rejects empty quote and upgrades legacy selection once", async () => {
+  const { store, snap, write }=await fixture();
+  const id=(await write("/purchases",{name:"采购"})).id;
+  const path="/purchases/"+id+"/";
+  const unknown=(await write(path+"offers",{name:"待报价",day:"2026-12-30",mode:"direct",total:null})).id;
+  const stage= async()=>{const v=await snap();return purchaseStage(v.purchases.find(x=>x.id===id),v.offers.filter(x=>x.item===id));};
+  assert.equal(await stage(),"待选购");
+  await assert.rejects(write(path+"select",{offer:unknown,reason:"测试"}),/未定价不能选定/);
+  const zero=(await write(path+"offers",{name:"已报价",day:"2026-12-30",mode:"direct",total:0})).id;
+  assert.equal(await stage(),"比价中");
+  const saved=JSON.parse(store.getItem(DEMO_STORAGE_KEY));
+  const p=saved.projects[0];
+  Object.assign(p.purchases.find(x=>x.id===id),{selected:unknown,reason:"旧数据"});
+  store.setItem(DEMO_STORAGE_KEY,JSON.stringify(saved));
+  assert.equal(await stage(),"待选购");
+  const upgraded=store.getItem(DEMO_STORAGE_KEY);
+  assert.equal((await snap()).revision,p.revision+1);
+  assert.equal(store.getItem(DEMO_STORAGE_KEY),upgraded);
+  assert.deepEqual((await snap()).offers,p.offers);
+  await write(path+"select",{offer:zero,reason:"测试"});
+  assert.equal(await stage(),"已选定");
+});
+test("PUR06 personal opening and legacy backup preserve unpriced candidate without selection", async () => {
+  const {importOpening, PERSONAL_KEY, makeBackup, previewBackup}=await import("../src/demo.mjs");
+  const store=storage();
+  importOpening(store,JSON.stringify({format:"nestory-opening-v1",name:"测试",day:"2026-12-30",budget:100,paid:0,spaces:[],stages:[],items:[{category:"测试",name:"采购",plan:100,payments:[],purchase:{selected:true,total:null}}]}));
+  const state=JSON.parse(store.getItem(PERSONAL_KEY)),p=state.projects[0];
+  assert.equal(p.purchases[0].selected,null);
+  assert.equal(p.offers.length,1);
+  // Simulate an authentic older backup containing the stale selection.
+  Object.assign(p.purchases[0],{selected:p.offers[0].id,reason:"旧选择",price_pending:0});
+  store.setItem(PERSONAL_KEY,JSON.stringify(state));
+  const raw=await makeBackup(store), before=store.getItem(PERSONAL_KEY);
+  const preview=await previewBackup(store,raw);
+  assert.equal(store.getItem(PERSONAL_KEY),before);
+  preview.restore();
+  const restored=JSON.parse(store.getItem(PERSONAL_KEY)).projects[0];
+  assert.equal(restored.purchases[0].selected,null);
+  assert.deepEqual(restored.offers,p.offers);
+  assert.deepEqual(restored.expenses,p.expenses);
+  assert.equal(purchaseStage(restored.purchases[0],restored.offers),"待选购");
+});
 test("Pages demo automatically opens separate synthetic data; reset is local", async () => {
   const { api, store, snap, path, write } = await fixture();
   assert.deepEqual(await api.request("session"), { csrf: "pages-demo" });

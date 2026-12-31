@@ -1,7 +1,7 @@
 import { makeRecord, recordMetadata, validateRecords } from "../records.mjs";
 import { summarize } from "../finance.mjs";
 import { today, offsetDay as stageDate } from "./businessDate.mjs";
-import { labels, transition } from "../progress.mjs";
+import { labels, transition, isPriced, priceRequired } from "../progress.mjs";
 import { budgetRows } from "../budget-import.mjs";
 // GitHub Pages only: a browser-local demo, never a substitute for server authorization.
 import { emptyConstruction, changeConstruction, inspectionStatus, parseConstructionPhoto, MAX_LOG_PHOTOS } from "../construction.mjs";
@@ -184,8 +184,10 @@ const text = (value = "", limit = 500) => {
 function writePurchase(p, id, op, b, reason, rid) {
   const item = id ? find(p.purchases, id) : null;
   if (op === "progress") {
-    const progress = transition(item, b, require);
+    const total = item?.selected ? find(p.offers, item.selected).total : null;
+    const progress = transition(item, b, require, total);
     item.progress = progress;
+    if (b.to === "waiting") Object.assign(item, {selected:null,reason:null,price_pending:1});
     return;
   }
   if (!op) {
@@ -269,6 +271,7 @@ function writePurchase(p, id, op, b, reason, rid) {
       total = optional(b.total);
     }
     p.offers.push(offer(rid, id, name(b.name), total, fields));
+    if (isPriced(total)) item.price_pending = 0;
     return null;
   }
   const selected = find(p.offers, b.offer);
@@ -276,8 +279,10 @@ function writePurchase(p, id, op, b, reason, rid) {
   require(reason, "请填写原因");
   if (op === "select") {
     require(!item.progress, "请先撤回至已选定再更换方案");
+    require(isPriced(selected.total), priceRequired);
     item.selected = selected.id;
     item.reason = reason;
+    item.price_pending = 0;
     return null;
   }
   require(op === "apply" &&
@@ -392,6 +397,23 @@ function writeBatch(p, id, op, b, reason, rid) {
 }
 export const PERSONAL_KEY = "nestory:personal:v1";
 
+function repairUnpricedSelections(p) {
+  const offers = new Map(p.offers.map(o => [o.id, o]));
+  let changed = false;
+  for (const item of p.purchases) {
+    const o = offers.get(item.selected);
+    if (item.progress || !o || o.item !== item.id || isPriced(o.total)) continue;
+    const before = {selected:item.selected,reason:item.reason};
+    Object.assign(item, {selected:null,reason:null,price_pending:1});
+    p.revision += 1;
+    p.audit.unshift({seq:p.revision,action:"purchases",object_id:item.id,
+      at_utc:new Date().toISOString(),reason:"未定价方案自动退回待选购",
+      before_json:JSON.stringify(before),after_json:JSON.stringify({selected:null,reason:null,price_pending:1})});
+    changed = true;
+  }
+  return changed;
+}
+
 export function importOpening(storage, raw) {
   require(!storage.getItem(PERSONAL_KEY), "已有个人清单，未覆盖");
   require(raw.length <= 1000000, "清单过大");
@@ -454,6 +476,7 @@ export function importOpening(storage, raw) {
   }
   const view = overview(p);
   require(view.netPaid === money(input.paid) && view.unallocated === 0, "清单合计不一致");
+  repairUnpricedSelections(p);
   storage.setItem(PERSONAL_KEY, JSON.stringify({version: 1, projects: [p], receipts: {}}));
 }
 
@@ -481,6 +504,9 @@ export function createDemoApi(storage, personal = false) {
       require(
         state.version === 1 && Array.isArray(state.projects) && state.receipts,
       );
+      let changed = false;
+      for (const p of state.projects) if (repairUnpricedSelections(p)) changed = true;
+      if (changed) persist(state);
       return state;
     } catch {
       throw new Error(personal ? "个人清单无法读取。请返回演示，在「我的」中恢复个人备份。" : "演示数据无法读取，请恢复演示数据");
@@ -740,6 +766,7 @@ function validateRelations(p) {
   for (const x of p.purchases) {
     if (x.space) require(spaces.has(x.space), "采购空间无效");
     if (x.selected) require(offers.get(x.selected)?.item === x.id, "选定方案无效");
+    if (x.price_pending !== undefined) require([0,1].includes(x.price_pending), "待定价状态无效");
     if (x.progress) require(x.selected && Object.hasOwn(labels, x.progress), "采购进度无效");
     if (x.owned) {
       require(!x.reference && expenses.has(x.owned) && !owned.has(x.owned), "采购独立费用无效");
@@ -867,6 +894,7 @@ export async function previewBackup(storage, text) {
     for(const k of Object.keys(emptyConstruction()))require(Array.isArray(p.construction[k]));
     if (p.records !== undefined) validateRecords(p.records,p.purchases);
     validateRelations(p);
+    repairUnpricedSelections(p);
     validateSite(p);
     for(const x of p.expenses){
       find(p.categories,x.category);

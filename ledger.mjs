@@ -57,6 +57,28 @@ export function ledger(file) {
   db.exec(migration);
   if (!all("pragma table_info(purchases)").some(c => c.name === "progress"))
     db.exec("ALTER TABLE purchases ADD COLUMN progress TEXT");
+  // Upgrade only pre-fulfilment selections, atomically and with a project audit.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!all("pragma table_info(purchases)").some(c => c.name === "price_pending"))
+      db.exec("ALTER TABLE purchases ADD COLUMN price_pending INTEGER NOT NULL DEFAULT 0 CHECK(price_pending IN (0,1))");
+    const invalid = all(`select x.p,x.id,x.selected,x.reason from purchases x
+      join offers o on o.p=x.p and o.item=x.id and o.id=x.selected
+      where x.progress is null and o.total is null`);
+    for (const row of invalid) {
+      run("update purchases set selected=null,reason=null,price_pending=1 where p=? and id=?", row.p, row.id);
+      run("update projects set revision=revision+1 where id=?", row.p);
+      run("insert into audit values(?,?,?,?,?,?,?,?,?)", row.p,
+        get("select revision from projects where id=?", row.p).revision,
+        "system", new Date().toISOString(), "purchases", row.id,
+        JSON.stringify({selected:row.selected,reason:row.reason}),
+        JSON.stringify({selected:null,reason:null,price_pending:1}), "未定价方案自动退回待选购");
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
   db.exec(constructionMigration);
   db.exec(recordsMigration);
   const records = p => all("select metadata from project_records where p=? order by rowid desc",p).map(r=>JSON.parse(r.metadata));

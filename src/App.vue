@@ -6,6 +6,7 @@ const PlanList = defineAsyncComponent(() => import("./PlanList.vue"));
 const Insights = defineAsyncComponent(() => import("./Insights.vue"));
 const Records = defineAsyncComponent(() => import("./Records.vue"));
 
+import { analyze } from "./insights";
 import { purchaseStage, stages as purchaseStages } from "../progress.mjs";
 import { uuid } from "./uuid.mjs";
 import BudgetList from "./BudgetList.vue";
@@ -43,6 +44,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { routePath, routeView, detailPath, type DetailType } from "../routes.mjs";
 import {
+  LayoutGrid,
   House,
   Wallet,
   ShoppingBag,
@@ -326,7 +328,6 @@ const work = computed(() =>
 const purchasePage = ref<InstanceType<typeof Purchases>>();
 const sitePage = ref<InstanceType<typeof Construction>>();
 const flowPage = ref<InstanceType<typeof FlowList>>();
-const expandedTasks = ref(false);
 const quickArea = ref<HTMLElement>();
 const pastQuick = ref(false);
 watch(quickArea, (el, _, clean) => {
@@ -338,9 +339,6 @@ watch(quickArea, (el, _, clean) => {
   observer.observe(el);
   clean(() => observer.disconnect());
 });
-watch([page, () => s.value?.projectId], () => {
-  expandedTasks.value = false;
-});
 const stageTitle = computed(() => {
   const active = (s.value?.construction.stages || [])
     .filter((x) => x.status === "active")
@@ -350,10 +348,14 @@ const stageTitle = computed(() => {
   return work.value.completed === work.value.total ? "施工已完成" : "施工进度";
 });
 const purchaseRows = computed(() => {
-  const offers = new Set(s.value?.offers.map((x) => x.item));
+  const offers = new Map<string, Snapshot["offers"]>();
+  for (const offer of s.value?.offers || []) {
+    if (!offers.has(offer.item)) offers.set(offer.item, []);
+    offers.get(offer.item)!.push(offer);
+  }
   return (s.value?.purchases || []).map((item) => ({
     item,
-    label: purchaseStage(item, offers.has(item.id)),
+    label: purchaseStage(item, offers.get(item.id) || []),
   }));
 });
 const purchaseCounts = computed(() =>
@@ -386,11 +388,37 @@ async function quickAction(action: string) {
     sitePage.value?.record();
   } else open(action);
 }
+const homeStages = computed(() =>
+  (s.value?.construction.stages ?? [])
+    .filter((stage) => !["cancelled", "na"].includes(stage.status))
+    .sort((a, b) => a.order - b.order),
+);
+const homeMetrics = [
+  { field: "netPaid", label: "净已付", tab: "资金流水" },
+  { field: "outstanding", label: "待支付", tab: "待付" },
+  { field: "unallocated", label: "未分配", tab: "预算明细" },
+] as const;
+const missingPlan = computed(() =>
+  s.value?.expenses.some((e) => e.plan === null),
+);
+const showAllocation = computed(() => {
+  const data = s.value;
+  return (
+    !hide.value &&
+    data &&
+    data.budget &&
+    data.budget > 0 &&
+    !data.unpriced &&
+    !data.overpaid &&
+    !missingPlan.value &&
+    data.unallocated !== null &&
+    data.unallocated >= 0 &&
+    data.netPaid + data.outstanding + data.unallocated === data.budget
+  );
+});
 const homeActions = [
   ["付款", "记一笔", Receipt],
   ["新增费用", "新增费用", NotebookPen],
-  ["退款", "退款", Undo2],
-  ["付款计划", "付款计划", CalendarDays],
   ["新增采购", "新增采购", ShoppingBag],
   ["施工记录", "施工记录", Hammer],
 ] as const;
@@ -400,11 +428,26 @@ const homeTasks = computed(() => {
     hint: string;
     run: () => void;
     urgent: boolean;
+    group: string;
+    icon: typeof Wallet;
   }[] = [];
   const data = s.value;
   if (!data || data.permission?.finance === false) return rows;
-  const add = (title: string, hint: string, run: () => void, urgent = false) =>
-    rows.push({ title, hint, run, urgent });
+  const add = (
+    title: string,
+    hint: string,
+    run: () => void,
+    urgent = false,
+    group = "预算",
+  ) =>
+    rows.push({
+      title,
+      hint,
+      run,
+      urgent,
+      group,
+      icon: group === "施工" ? Hammer : group === "采购" ? ShoppingBag : Wallet,
+    });
   const date = today();
   function payment(p: Snapshot["plans"][number]) {
     const late = p.day < date;
@@ -428,13 +471,45 @@ const homeTasks = computed(() => {
       "查看整改",
       () => goConstruction("整改"),
       true,
+      "施工",
     );
+  const unfinished = homeStages.value.filter(stage => stage.status !== "completed");
+  for (const stage of unfinished) {
+    if (stage.end && stage.end < date)
+      add(stage.name + " · 施工延期", "计划完工 " + stage.end,
+        () => navigateStage(stage.id, "阶段"), true, "施工");
+  }
+
+  const counts = new Map<string, number>();
+  for (const expense of data.expenses) {
+    counts.set(expense.category, (counts.get(expense.category) ?? 0) + 1);
+    if (expense.plan !== null && expense.forecast > expense.plan)
+      add(expense.name + " · 预计超支", fmt(expense.forecast - expense.plan),
+        () => navigateDetail("expense", expense.id, "预算明细"), true);
+  }
+  const paths = new Map(categoryPaths.value.map(c => [c.id, c.name]));
+  for (const group of analyze(data.expenses, []).groups) {
+    if ((counts.get(group.id) ?? 0) > 1 && group.delta !== null && group.delta > 0)
+      add((paths.get(group.id) || "预算分类") + " · 分类超支", fmt(group.delta),
+        () => go(1, "费用分析"), true);
+  }
+
+  const inspected = new Set(data.construction.inspections.map(i => i.stage));
+  for (const stage of unfinished) {
+    if (stage.required && !inspected.has(stage.id))
+      add(stage.name + " · 待验收", "未建验收记录",
+        () => navigateStage(stage.id, "验收"), false, "施工");
+  }
   const pendingCount = data.entries.filter((e) => e.state === "pending").length;
   if (pendingCount)
     add(pendingCount + " 笔待确认流水", "去核对", () => visitFlow());
   if (summary?.inspections)
-    add(summary.inspections + " 场未完成验收", "查看验收", () =>
-      goConstruction("验收"),
+    add(
+      summary.inspections + " 场未完成验收",
+      "查看验收",
+      () => goConstruction("验收"),
+      false,
+      "施工",
     );
   purchaseRows.value
     .filter(
@@ -445,8 +520,12 @@ const homeTasks = computed(() => {
     )
     .sort((a, b) => a.item.deadline.localeCompare(b.item.deadline))
     .forEach(({ item, label }) =>
-      add(item.name + " · " + label, "最晚下单 " + item.deadline, () =>
-        visitPurchase("", item.id),
+      add(
+        item.name + " · " + label,
+        "最晚下单 " + item.deadline,
+        () => visitPurchase("", item.id),
+        false,
+        "采购",
       ),
     );
   if (role.value !== "viewer") {
@@ -1404,12 +1483,10 @@ const transaction = computed(() =>
         </article>
       </div>
       <template v-else-if="s">
-        <div v-if="!currentView.detailId" class="row title">
-          <h1 v-if="page || projects.length <= 1">
-            {{ page ? tabs[page] : s.name }}
-          </h1>
+        <div v-if="page && !currentView.detailId" class="row title">
+          <h1>{{ tabs[page] }}</h1>
           <select
-            v-if="page !== 4 && (page || projects.length > 1)"
+            v-if="page !== 4"
             aria-label="切换项目"
             :value="s.projectId"
             @change="selectProject($event)"
@@ -1421,151 +1498,174 @@ const transaction = computed(() =>
           <template v-if="!page">
             <section class="hero">
               <div>
-                <h2>{{ stageTitle }}</h2>
+                <h1 v-if="projects.length <= 1">{{ s.name }}</h1>
+                <select
+                  v-else
+                  aria-label="切换项目"
+                  :value="s.projectId"
+                  @change="selectProject($event)"
+                >
+                  <option v-for="p in projects" :key="p.id" :value="p.id">
+                    {{ p.name }}
+                  </option>
+                </select>
                 <p>
                   {{ s.spaces.length }} 个空间 · {{ s.expenses.length }} 项费用
                 </p>
-                <div v-if="work?.total" class="row progress-caption">
-                  <span>{{ work.completed }} / {{ work.total }} 阶段完成</span>
-                  <b
-                    >整体进度
-                    {{
-                      work.progress === null ? "待补全" : work.progress + "%"
-                    }}</b
-                  >
-                </div>
-                <div v-if="work?.total && work.progress !== null" class="bar">
-                  <i :style="{ width: work.progress + '%' }" />
-                </div>
-                <div class="home-links">
-                  <button @click="goConstruction()">
-                    查看施工进度 <ChevronRight />
-                  </button>
-                  <button
-                    @click="goSpaceView"
-                  >
-                    空间视图 <ArrowUpRight />
-                  </button>
-                </div>
-              </div>
-            </section>
-            <section
-              class="card home-tasks"
-              :class="{ compact: !homeTasks.length }"
-            >
-              <div class="row">
-                <h2>
-                  待处理事项
-                  <small class="danger" v-if="homeTasks.some((t) => t.urgent)"
-                    >{{
-                      homeTasks.filter((t) => t.urgent).length
-                    }}
-                    项紧急</small
-                  >
-                </h2>
-                <span v-if="!homeTasks.length"><Check />暂无待处理事项</span>
+                <button class="space-link" @click="goSpaceView">
+                  <LayoutGrid />空间视图
+                </button>
                 <button
-                  v-if="homeTasks.length > 3"
-                  @click="expandedTasks = !expandedTasks"
-                  :aria-expanded="expandedTasks"
+                  class="stage-link"
+                  aria-label="查看施工进度"
+                  @click="goConstruction()"
                 >
-                  {{
-                    expandedTasks ? "收起" : "全部 " + homeTasks.length + " 项"
-                  }}
+                  <strong>{{ stageTitle }}</strong>
+                  <span
+                    >已完成 {{ work?.completed ?? 0 }} /
+                    {{ work?.total ?? 0 }} 阶段 <ChevronRight
+                  /></span>
                 </button>
-              </div>
-              <button
-                v-for="(task, i) in homeTasks.slice(
-                  0,
-                  expandedTasks ? undefined : 3,
-                )"
-                :key="i"
-                class="line"
-                :class="{ urgent: task.urgent }"
-                @click="task.run()"
-              >
-                <span>{{ task.title }}</span><small
-                  :class="{ danger: task.urgent }"
-                  >{{ task.hint }}</small
-                ><ChevronRight />
-              </button>
-            </section>
-            <section class="card home-money">
-              <div class="row">
-                <h2>预算概览</h2>
-                <button v-if="role === 'owner'" @click="open('项目设置')">
-                  总预算 {{ fmt(s.budget) }} <ChevronRight />
-                </button>
-                <span v-else>总预算 {{ fmt(s.budget) }}</span>
-              </div>
-              <div class="home-numbers">
-                <button
-                  @click="
-                    go(
-                      1,
-                      !hide && (s.remaining ?? 0) < 0 ? '费用分析' : '预算明细',
-                    )
+                <div
+                  v-if="homeStages.length"
+                  class="stage-track"
+                  :aria-label="
+                    '整体进度 ' +
+                    (work?.progress == null ? '待补全' : work.progress + '%')
                   "
+                  role="img"
                 >
                   <span
-                    >{{ s.incomplete ? "结余上限 · 估算待补全" : "剩余预算" }}
-                    <em v-if="!hide && (s.remaining ?? 0) < 0" class="danger"
-                      >预计超支</em
-                    ></span
+                    v-for="stage in homeStages"
+                    :key="stage.id"
+                    :title="stage.name"
                   >
-                  <b :class="{ danger: !hide && (s.remaining ?? 0) < 0 }">{{
-                    fmt(s.remaining).replace("¥-", "-¥")
-                  }}</b>
-                </button>
-                <button
-                  v-for="metric in budgetMetrics"
-                  :key="metric.field"
-                  @click="go(1, metric.tab)"
-                >
-                  <span>{{ metric.label }}</span><b>{{
-                    fmt(s[metric.field])
-                  }}</b>
-                </button>
+                    <i :style="{ width: (stage.progress ?? 0) + '%' }" />
+                  </span>
+                </div>
               </div>
-              <button
-                v-if="s.unpriced || s.overpaid"
-                class="warn"
-                @click="go(1, '待核对')"
-              >
-                <span v-if="s.unpriced">{{ s.unpriced }} 项未定价</span>
-                <span v-if="s.overpaid">超付 {{ fmt(s.overpaid) }}</span
-                ><ChevronRight />
-              </button>
             </section>
-            <section
-              class="card quick"
-              ref="quickArea"
-              v-if="role !== 'viewer'"
-              aria-label="快捷操作"
-            >
-              <button
-                v-for="[action, label, icon] in homeActions"
-                :key="action"
-                @click="quickAction(action)"
-              >
-                <component :is="icon" />{{ label }}
-              </button>
-              <details
-                ref="moreMenu"
-                @keydown.esc="moreMenu?.removeAttribute('open')"
-              >
-                <summary><MoreHorizontal />更多</summary>
-                <div>
+            <div class="home-dashboard">
+              <div class="home-left">
+                <section class="card home-money">
+                  <div class="row">
+                    <button
+                      :aria-label="hide ? '显示金额' : '隐藏金额'"
+                      @click="
+                        hide = !hide;
+                        prefs();
+                      "
+                    >
+                      {{ s.incomplete ? "结余上限 · 估算待补全" : "预计结余" }}
+                      <component :is="hide ? EyeOff : Eye" />
+                    </button>
+                    <button v-if="role === 'owner'" @click="open('项目设置')">
+                      总预算 {{ fmt(s.budget) }} <ChevronRight />
+                    </button>
+                    <span v-else>总预算 {{ fmt(s.budget) }}</span>
+                  </div>
                   <button
-                    v-for="[action, label, icon] in homeActions.slice(4)"
+                    class="balance"
+                    @click="
+                      go(
+                        1,
+                        !hide && (s.remaining ?? 0) < 0
+                          ? '费用分析'
+                          : '预算明细',
+                      )
+                    "
+                  >
+                    <b :class="{ danger: !hide && (s.remaining ?? 0) < 0 }">{{
+                      fmt(s.remaining).replace("¥-", "-¥")
+                    }}</b>
+                    <small v-if="!hide && (s.remaining ?? 0) < 0" class="danger"
+                      >预计超支</small
+                    >
+                  </button>
+                  <div
+                    v-if="showAllocation"
+                    class="allocation"
+                    aria-hidden="true"
+                  >
+                    <i
+                      v-for="metric in homeMetrics"
+                      :key="metric.field"
+                      :style="{ flexGrow: s[metric.field] ?? 0 }"
+                    />
+                  </div>
+                  <div class="home-numbers">
+                    <button
+                      v-for="metric in homeMetrics"
+                      :key="metric.field"
+                      @click="go(1, metric.tab)"
+                    >
+                      <span>{{ metric.label }}</span><b>{{
+                        fmt(s[metric.field]).replace("¥-", "-¥")
+                      }}</b>
+                    </button>
+                  </div>
+                  <small v-if="missingPlan"
+                    >部分费用缺少计划金额，未分配按已有计划计算</small
+                  >
+                  <small
+                    v-else-if="
+                      !hide &&
+                      s.budget &&
+                      !showAllocation &&
+                      !s.unpriced &&
+                      !s.overpaid
+                    "
+                    >计划与实际金额有差异，各项单独列示</small
+                  >
+                  <button
+                    v-if="s.unpriced || s.overpaid"
+                    class="warn"
+                    @click="go(1, '待核对')"
+                  >
+                    <span v-if="s.unpriced">{{ s.unpriced }} 项未定价</span>
+                    <span v-if="s.overpaid">超付 {{ fmt(s.overpaid) }}</span
+                    ><ChevronRight />
+                  </button>
+                </section>
+                <section
+                  class="card quick"
+                  ref="quickArea"
+                  v-if="role !== 'viewer'"
+                  aria-label="快捷操作"
+                >
+                  <button
+                    v-for="[action, label, icon] in homeActions"
                     :key="action"
                     @click="quickAction(action)"
                   >
                     <component :is="icon" />{{ label }}
                   </button>
+                </section>
+              </div>
+              <section class="card home-tasks">
+                <div class="row">
+                  <h2>
+                    待处理 <small>{{ homeTasks.length }}</small>
+                  </h2>
                 </div>
-              </details>
-            </section>
+                <div :key="s.projectId" class="home-task-list">
+                  <button
+                    v-for="(task, i) in homeTasks"
+                    :key="i"
+                    class="line"
+                    :class="{ urgent: task.urgent }"
+                    @click="task.run()"
+                  >
+                    <component :is="task.icon" class="task-icon" /><span
+                      >{{ task.title }}<small>{{ task.group }}</small></span
+                    ><small :class="{ danger: task.urgent }">{{
+                      task.hint
+                    }}</small
+                    ><ChevronRight />
+                  </button>
+                </div>
+              </section>
+            </div>
             <button
               v-if="pastQuick && !mode && !panel && role !== 'viewer'"
               class="home-fab"

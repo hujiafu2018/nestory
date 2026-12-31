@@ -419,11 +419,9 @@ button.solid {
   color: var(--ink);
   font-size: 15px;
 }
-.thumb {
-  width: 108px;
-  height: 82px;
-  border-radius: 10px;
-  object-fit: cover;
+.entry .log-problem {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .log-photo-field {
   margin: 12px 0 0;
@@ -445,7 +443,7 @@ button.solid {
   margin: 8px 0;
 }
 .photo-item { position: relative; min-width: 0; }
-.photo-tile {
+.log-photo-grid :deep(.photo-tile) {
   width: 100%;
   aspect-ratio: 1;
   overflow: hidden;
@@ -453,7 +451,7 @@ button.solid {
   border-radius: 12px;
   background: var(--soft);
 }
-.photo-tile img {
+.log-photo-grid :deep(.photo-tile img) {
   display: block;
   width: 100%;
   height: 100%;

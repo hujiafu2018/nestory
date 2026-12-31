@@ -2,17 +2,6 @@
   width: min(1200px, 92%);
   padding-top: 18px;
 }
-.overview .title {
-  margin-bottom: 14px;
-}
-.overview .title select {
-  max-width: 100%;
-  font-size: 24px;
-  font-weight: 650;
-  border-color: transparent;
-  background-color: transparent;
-  padding-left: 0;
-}
 .overview .grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
@@ -22,83 +11,239 @@
   margin: 0;
   padding: 18px 24px;
 }
+
 .overview .grid .hero {
-  background-image:
-    linear-gradient(90deg, var(--soft) 66%, transparent 86%), url("/home.png");
-  background-color: var(--soft);
-  background-size:
-    auto,
-    auto 100%;
-  background-position:
-    center,
-    right center;
-  background-repeat: no-repeat;
+  padding: 26px 3%;
+  background:
+    linear-gradient(90deg, var(--soft) 46%, transparent 60%),
+    url("/home.png") right center/55% auto no-repeat,
+    var(--soft);
 }
-.shell.dark .overview .hero {
+.shell.dark .overview .grid .hero {
   background-image:
     linear-gradient(
       90deg,
-      var(--soft) 62%,
-      color-mix(in srgb, var(--soft) 40%, transparent) 90%
+      var(--soft) 46%,
+      color-mix(in srgb, var(--soft) 35%, transparent) 72%
     ),
     url("/home.png");
 }
 .overview .hero > div {
-  width: 60%;
+  width: 44%;
 }
-.overview .hero h2 {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: 24px;
+.overview .hero :is(h1, select) {
+  font-size: 28px;
+  font-weight: 700;
+  max-width: 100%;
+  width: fit-content;
+  padding-block: 0;
+  padding-left: 0;
+  border: none;
+  background-color: transparent;
+  color: var(--ink);
 }
 .overview .hero p {
-  margin: 5px 0 13px;
+  margin: 0 0 10px;
+  color: var(--muted);
 }
-.overview .bar {
-  margin: 9px 0 12px;
-  height: 7px;
-  background: color-mix(in srgb, var(--primary) 14%, var(--paper));
-}
-.progress-caption {
-  font-size: 14px;
-}
-.home-links {
-  display: flex;
-  gap: 12px;
-}
-.overview .hero button {
+.overview .hero .space-link {
   background: var(--paper);
-  padding: 0 14px;
+  min-height: 36px;
+  color: var(--ink);
 }
-.overview .hero button + button {
-  background: transparent;
-  padding: 0;
+.overview .hero .stage-link {
+  width: 100%;
+  justify-content: space-between;
+  padding: 8px 0;
+  background: none;
+  color: var(--ink);
+  border-radius: 0;
+  border-top: 1px solid var(--control-border);
+  margin-top: 14px;
+  text-align: left;
 }
-.home-numbers,
+.stage-link strong {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.stage-link span {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-weight: 400;
+}
+.stage-track,
+.allocation {
+  display: flex;
+  gap: 5px;
+  height: 7px;
+  margin-top: 6px;
+}
+.stage-track span {
+  flex: 1;
+  background: color-mix(in srgb, var(--primary) 12%, var(--soft));
+  border-radius: 6px;
+  overflow: hidden;
+}
+.stage-track i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+}
+.home-dashboard {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+.home-left {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.home-dashboard .card {
+  margin: 0;
+  padding: 18px 24px;
+}
+.home-money {
+  --free: color-mix(in srgb, var(--accent) 45%, var(--border));
+  container-type: inline-size;
+}
+.home-money .row,
+.home-money .row button {
+  color: var(--muted);
+  font-weight: 400;
+  min-height: 32px;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.home-money .row svg {
+  width: 16px;
+}
+.home-money .balance {
+  margin: 4px 0 12px;
+  flex-wrap: wrap;
+  justify-content: start;
+  color: var(--ink);
+}
+.balance b {
+  font-size: clamp(25px, 8cqw, 38px);
+  overflow-wrap: anywhere;
+}
+.allocation {
+  height: 10px;
+  gap: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+.allocation i,
+.home-numbers span::before {
+  background: var(--part, var(--primary));
+}
+.home-money :is(.allocation i, .home-numbers button):nth-child(2) {
+  --part: var(--progress-pending);
+}
+.home-money :is(.allocation i, .home-numbers button):nth-child(3) {
+  --part: var(--free);
+}
+.home-numbers {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.home-numbers button {
+  flex-direction: column;
+  align-items: start;
+  gap: 3px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+  max-width: 100%;
+}
+.home-numbers span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 3px;
+}
+.home-numbers b {
+  color: var(--ink);
+  font-size: clamp(13px, 3.9cqw, 20px);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.home-money > small {
+  margin-top: 8px;
+}
+.home-tasks h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.home-tasks h2 small,
+.home-tasks .line > small {
+  background: var(--soft);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+.home-tasks .line > small.danger {
+  background: var(--danger-bg);
+}
+.home-tasks .line .task-icon {
+  width: 38px;
+  height: 38px;
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--accent);
+}
+.home-tasks .line .lucide-wallet,
+.overview .quick button:nth-child(3) svg {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.home-tasks .line .lucide-shopping-bag,
+.overview .quick button:nth-child(2) svg {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.overview .quick button:nth-child(4) svg {
+  background: color-mix(in srgb, #9957c8 13%, var(--paper));
+  color: color-mix(in srgb, #9957c8 70%, var(--ink));
+}
+.overview .home-tasks .line {
+  min-height: 76px;
+}
+.home-tasks .line span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: left;
+  font-weight: 600;
+}
+.home-tasks .line span small {
+  font-weight: 400;
+  margin-top: 2px;
+}
 .purchase-counts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px 0;
   margin: 10px 0 6px;
 }
-.home-numbers button,
 .purchase-counts button {
   flex-direction: column;
   color: var(--muted);
   min-width: 0;
   gap: 5px;
 }
-.home-numbers button {
-  align-items: flex-start;
-  padding-inline: 8%;
-  border-left: 1px solid var(--border);
-  text-align: left;
-}
-.home-numbers button:first-child {
-  padding-left: 0;
-  border: 0;
-}
-.home-numbers b,
 .purchase-counts b {
   font-size: clamp(18px, 2.1vw, 28px);
   font-variant-numeric: tabular-nums;
@@ -106,16 +251,11 @@
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.home-numbers button:first-child b {
-  color: var(--accent);
-}
+
 .overview .danger {
   color: var(--danger) !important;
 }
-.home-numbers em {
-  font-size: 12px;
-  font-style: normal;
-}
+
 .overview .warn {
   margin: 12px 0 0;
   min-height: 36px;
@@ -125,29 +265,26 @@
   padding: 12px;
   gap: 0;
 }
-.overview .quick details {
-  display: none;
-}
+
 .overview .quick button:hover,
 .purchase-counts button:hover {
   background: var(--soft);
   border-radius: 12px;
 }
-.overview .grid .compact {
-  padding-block: 14px;
+.home-tasks {
+  align-self: stretch;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
 }
 .home-tasks .row {
   min-height: 44px;
 }
-.home-tasks .row span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--muted);
-}
-.home-tasks .row svg {
-  color: var(--accent);
+.home-task-list {
+  /* Let the left column set the desktop row height. */
+  contain: size;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .overview .line {
   padding: 12px 0;
@@ -201,12 +338,6 @@
     width: calc(100% - 32px);
     padding-top: 12px;
   }
-  .overview .title {
-    margin-bottom: 10px;
-  }
-  .overview .title select {
-    font-size: 21px;
-  }
   .overview .grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -220,13 +351,13 @@
     background-size:
       auto,
       auto,
-      auto 86px;
+      auto 127px;
     background-position:
       center,
       center,
       right top;
     background-image:
-      linear-gradient(180deg, transparent 56px, var(--soft) 86px),
+      linear-gradient(180deg, transparent 84px, var(--soft) 131px),
       linear-gradient(90deg, var(--soft) 48%, transparent 74%), url("/home.png");
   }
   .shell.dark .overview .grid .hero {
@@ -235,91 +366,47 @@
   .overview .hero > div {
     width: 100%;
   }
-  .overview .hero h2,
-  .overview .hero p {
+
+  .home-dashboard {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .home-left {
+    gap: 12px;
+  }
+  .home-dashboard .card {
+    padding: 12px 15px;
+  }
+  .overview .hero :is(h1, select) {
+    font-size: 21px;
     max-width: 61%;
   }
-  .overview .hero h2 {
-    font-size: 19px;
-  }
   .overview .hero p {
-    margin: 5px 0 25px;
+    font-size: 12px;
+    max-width: 61%;
   }
   .overview .hero button,
-  .progress-caption {
+  .home-money .row button,
+  .home-money .row,
+  .home-numbers button {
     font-size: 12px;
-    gap: 4px;
   }
-  .overview .hero button {
-    padding: 0 10px;
+  .stage-link strong {
+    font-size: 14px;
   }
   .overview h2 {
     font-size: 16px;
   }
-  .home-numbers {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin-top: 5px;
-  }
-  .home-numbers button {
-    font-size: 12px;
-    padding: 0 0 0 8%;
-    justify-content: flex-end;
-  }
-  .home-numbers button:nth-child(odd) {
-    padding: 0;
-    border: 0;
-  }
-  .home-numbers b {
-    font-size: clamp(17px, 4.65vw, 22px);
-  }
   .overview .grid .quick {
     padding: 9px 3px;
-  }
-  .overview .quick > button:nth-child(n + 5) {
-    display: none;
-  }
-  .overview .quick details {
-    display: block;
-    flex: 1;
-    position: relative;
-    padding: 0;
-    border: 0;
-    margin: 0;
-  }
-  .overview .quick summary {
-    list-style: none;
-    display: flex;
-    align-items: center;
-    flex-direction: column;
-    font-size: 12px;
-    gap: 4px;
-    font-weight: 400;
-  }
-  .overview .quick summary::-webkit-details-marker {
-    display: none;
   }
   .overview .quick svg {
     width: 32px;
     height: 32px;
     padding: 7px;
   }
-  .overview .quick details div {
-    position: absolute;
-    right: 0;
-    top: 100%;
-    z-index: 2;
-    background: var(--paper);
-    padding: 6px;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: 0 6px 20px var(--card-shadow);
-  }
-  .overview .quick details button {
-    width: 112px;
-    flex-direction: row;
-  }
-  .overview .grid .compact {
-    padding-block: 5px;
+  .home-tasks {
+    height: 300px;
   }
   .overview .recent-flow-info {
     display: block;

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ledger } from "../ledger.mjs";
 import { randomUUID as uid } from "node:crypto";
+import { purchaseStage } from "../progress.mjs";
 function setup(t, budget = 10000000) {
   const db = ledger(":memory:");
   t.after(() => db.close());
@@ -209,7 +210,7 @@ test("B02-B04 compare, select, apply, replace", (t) => {
       { offer, total, category: data.categoryId, reason: "核实" },
       ...rest,
     );
-  select(a);
+  assert.throws(() => select(a), /未定价不能选定/);
   assert.throws(() => apply(a, null));
   select(b);
   assert.equal(read().expenses.length, 0);
@@ -354,5 +355,69 @@ test("FR-PUR-05 old purchase database upgrades twice without changing selection"
     reopened.close();
     assert.equal(row.selected, offer);
     assert.equal(row.progress, null);
+  }
+});
+
+test("PUR06 rejects unpriced selection, accepts zero, keeps ledger unchanged", (t) => {
+  const { w, read, expense } = setup(t);
+  const id = w("purchases", {name:"采购",reference:expense()}).id;
+  const path = "purchases/"+id+"/";
+  const stage = () => purchaseStage(read().purchases[0],read().offers);
+  const add = (total) => w(path+"offers",{name:"方案",day:"2026-12-30",mode:"direct",total}).id;
+  const unknown = add(null);
+  assert.equal(stage(), "待选购");
+  const before = read();
+  assert.throws(() => w(path+"select", {offer:unknown,reason:"测试"}), /未定价不能选定/);
+  assert.throws(() => w(path+"progress", {offer:unknown,to:"ordered"}));
+  assert.equal(read().revision, before.revision);
+  const zero = add(0);
+  assert.equal(stage(),"比价中");
+  const key = uid(), rev = read().revision;
+  w(path+"select",{offer:zero,reason:"测试"},key,rev);
+  w(path+"select",{offer:zero,reason:"测试"},key,rev);
+  assert.equal(stage(),"已选定");
+  assert.equal(read().revision,rev+1);
+  assert.throws(() => w(path+"select",{offer:unknown,reason:"测试"}));
+  assert.deepEqual(read().expenses,before.expenses);
+  assert.deepEqual(read().entries,before.entries);
+});
+
+test("PUR06 upgrades legacy invalid selections once, retains offers and fulfilment", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir=mkdtempSync(join(tmpdir(),"nestory-price-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,"test.db"), db=ledger(file);
+  const p=db.write("u","projects",{name:"test",budget:1000},uid()).id;
+  const w=(path,b)=>db.write("u","projects/"+p+"/"+path,b,uid(),db.snapshot("u",p).revision);
+  for(const name of ["待修正","已下单"]){
+    const id=w("purchases",{name}).id;
+    w("purchases/"+id+"/offers",{name:"未定价",day:"2026-12-30",mode:"direct",total:null});
+    w("purchases/"+id+"/offers",{name:"备选",day:"2026-12-30",mode:"direct",total:100});
+  }
+  const before=db.snapshot("u",p); db.close();
+  const old=new DatabaseSync(file);
+  old.exec("ALTER TABLE purchases DROP COLUMN price_pending");
+  old.exec("update purchases set selected=(select id from offers o where o.item=purchases.id and o.total is null),reason='old'; update purchases set progress='ordered' where name='已下单'");
+  old.close();
+  for(let i=0;i<2;i++){
+    const next=ledger(file); const v=next.snapshot("u",p);
+    assert.equal(v.revision,before.revision+1);
+    assert.equal(v.purchases[0].selected,null);
+    assert.equal(purchaseStage(v.purchases[0],v.offers.filter(o=>o.item===v.purchases[0].id)),"待选购");
+    assert.equal(v.purchases[1].progress,"ordered");
+    assert.deepEqual(v.offers,before.offers);
+    assert.deepEqual(v.expenses,before.expenses);
+    assert.deepEqual(v.entries,before.entries);
+    assert.equal(v.audit[0].reason,"未定价方案自动退回待选购");
+    if(i===1){
+      const row=v.purchases[1], path="projects/"+p+"/purchases/"+row.id+"/progress";
+      assert.throws(()=>next.write("u",path,{offer:row.selected,to:"selected"},uid(),v.revision));
+      next.write("u",path,{offer:row.selected,to:"waiting"},uid(),v.revision);
+      assert.equal(next.snapshot("u",p).purchases[1].selected,null);
+    }
+    next.close();
   }
 });

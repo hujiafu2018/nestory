@@ -8,8 +8,9 @@ export function installModalScrollLock() {
     if (active === locked) return;
 
     if (active) {
-      // Measure before locking: overlay scrollbars and short pages have zero width.
-      const width = Math.max(0, window.innerWidth - root.clientWidth);
+      // The root clientWidth can include an empty stable gutter on short pages.
+      // The full-width, marginless body reflects the actual usable layout width.
+      const width = Math.max(0, window.innerWidth - document.body.clientWidth);
       root.style.setProperty("--modal-scrollbar-width", `${width}px`);
       root.setAttribute("data-modal-open", "");
     } else {

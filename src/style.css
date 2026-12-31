@@ -1,4 +1,14 @@
-/* Replace a disappearing scrollbar with its measured width, not a fixed gap. */
+/* Keep the viewport width stable across short and long pages. */
+html {
+  overflow-y: scroll;
+}
+@supports (scrollbar-gutter: stable) {
+  html:not([data-modal-open]) {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}
+/* While locked, release the gutter and replace it with its measured width. */
 html[data-modal-open] {
   overflow: hidden;
   padding-inline-end: var(--modal-scrollbar-width, 0px);

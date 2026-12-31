@@ -16,6 +16,7 @@
   "type": "module",
   "dependencies": {
     "@vitejs/plugin-vue": "^6.1.2",
+    "echarts": "^6.0.0",
     "lucide-vue-next": "^0.468.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",

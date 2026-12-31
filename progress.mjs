@@ -18,30 +18,37 @@ const steps = {
   finished: [],
   installed: [],
 };
-export function actions(item) {
+export const isPriced = (total) => Number.isSafeInteger(total) && total >= 0;
+export const priceRequired = "请先完善采购方案价格（未定价不能选定）";
+export function actions(item, total) {
   if (!item?.selected) return [];
   const from = item.progress || "selected";
+  if (from === "selected" && !isPriced(total)) return [];
   const result = steps[from].map(([to, title]) => ({ to, title }));
   const previous = Object.keys(steps).find((key) =>
     steps[key].some(([to]) => to === from),
   );
   if (previous)
     result.push({
-      to: previous,
-      title: "撤回至" + labels[previous],
+      to: previous === "selected" && !isPriced(total) ? "waiting" : previous,
+      title: "撤回至" + (previous === "selected" && !isPriced(total) ? "待选购" : labels[previous]),
       undo: true,
     });
   return result;
 }
-export function transition(item, body, check) {
-  const action = actions(item).find((a) => a.to === body.to);
+export function transition(item, body, check, total) {
+  const action = actions(item, total).find((a) => a.to === body.to);
   check(
     action && body.offer === item.selected,
     "采购进度或方案已变化，请刷新核对",
   );
-  return action.to === "selected" ? null : action.to;
+  return ["selected", "waiting"].includes(action.to) ? null : action.to;
 }
 
-export function purchaseStage(item, hasOffers) {
-  return item.selected ? labels[item.progress || "selected"] : hasOffers ? "比价中" : "待选购";
+export function purchaseStage(item, offers) {
+  if (item.selected) {
+    if (item.progress) return labels[item.progress];
+    return isPriced(offers.find(o => o.id === item.selected)?.total) ? labels.selected : "待选购";
+  }
+  return !item.price_pending && offers.some(o => isPriced(o.total)) ? "比价中" : "待选购";
 }

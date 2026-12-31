@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  ref,
+  watch,
+  onBeforeUnmount,
+} from "vue";
 import { categoryPaths, type Expense, type Item } from "./budgetView";
 import type { Entry } from "./flowView";
 import { analyze, compareQuotes, type QuoteLine } from "./insights";
+const ExpenseChart = defineAsyncComponent(() => import("./ExpenseChart.vue"));
 const props = defineProps<{
   s: {
     expenses: Expense[];
@@ -36,17 +43,59 @@ const report = computed(() => {
   }
 });
 const deviation = ref(false);
-const scale = computed(
-  () =>
-    report.value?.groups.reduce(
-      (peak, g) => Math.max(peak, Math.abs(g.delta ?? 0)),
-      1,
-    ) ?? 1,
+const compact = new Intl.NumberFormat("zh-CN", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+function shortMoney(cents: number) {
+  return Math.abs(cents) >= 1000000
+    ? "¥" + compact.format(cents / 100)
+    : props.fmt(cents);
+}
+const chartKind = computed(() =>
+  deviation.value ? "deviation" : props.s.netPaid ? "share" : "amount",
 );
-const max = computed(
-  () =>
-    report.value?.trend.reduce((n, x) => Math.max(n, Math.abs(x.value)), 1) ||
-    1,
+const categoryRows = computed(() =>
+  (report.value?.groups ?? []).map((g) => {
+    const share = props.s.netPaid ? (100 * g.net) / props.s.netPaid : null;
+    const shareText = share === null ? "—" : share.toFixed(1) + "%";
+    const deltaText =
+      g.delta === null
+        ? "计划待补"
+        : g.delta === 0
+          ? "符合计划"
+          : (g.delta > 0 ? "超出 " : "低于 ") + props.fmt(Math.abs(g.delta));
+    return {
+      name: paths.value.get(g.id) || "未分类",
+      value: deviation.value ? g.delta : share === null ? g.net : share,
+      label: deviation.value
+        ? g.delta === null
+          ? ""
+          : (g.delta > 0 ? "+" : "") + shortMoney(g.delta)
+        : (share === null ? "" : shareText + "\n") + shortMoney(g.net),
+      color: deviation.value
+        ? (g.delta ?? 0) > 0
+          ? ("danger" as const)
+          : (g.delta ?? 0) < 0
+            ? ("success" as const)
+            : ("muted" as const)
+        : ("accent" as const),
+      detail: [
+        "净支出 " + props.fmt(g.net) + " · " + shareText,
+        "付款 " + props.fmt(g.paid) + " · 退款 " + props.fmt(g.refund),
+        deltaText,
+      ],
+    };
+  }),
+);
+const monthlyRows = computed(() =>
+  [...(report.value?.trend ?? [])].reverse().map((m) => ({
+    name: m.month,
+    value: m.value,
+    label: shortMoney(m.value),
+    color: m.value < 0 ? ("muted" as const) : ("accent" as const),
+    detail: ["净支出 " + props.fmt(m.value)],
+  })),
 );
 const picker = ref<HTMLInputElement>();
 const source = ref(""),
@@ -211,62 +260,37 @@ async function upload(event: Event) {
           预算偏差
         </button>
       </div>
-      <small v-if="deviation">以中线为零，左侧低于计划，右侧超出计划。</small>
-      <div v-for="g in report.groups" :key="g.id" class="record">
-        <div class="row">
-          <b>{{ paths.get(g.id) }}</b><strong
-            >{{ fmt(g.net) }} ·
-            {{
-              s.netPaid ? ((100 * g.net) / s.netPaid).toFixed(1) + "%" : "—"
-            }}</strong
-          >
-        </div>
-        <div v-if="deviation" class="meter offset">
-          <i
-            v-if="g.delta"
-            :style="{
-              width: (50 * Math.abs(g.delta)) / scale + '%',
-              left:
-                g.delta < 0
-                  ? 50 - (50 * Math.abs(g.delta)) / scale + '%'
-                  : '50%',
-              background: g.delta > 0 ? 'var(--danger)' : 'var(--accent)',
-            }"
-          ></i>
-        </div>
-        <div v-else class="meter">
-          <i
-            :style="{
-              width: (s.netPaid ? (100 * g.net) / s.netPaid : 0) + '%',
-            }"
-          ></i>
-        </div>
-        <div class="row">
-          <small>付款 {{ fmt(g.paid) }} · 退款 {{ fmt(g.refund) }}</small
-          ><small :class="{ danger: (g.delta ?? 0) > 0 }">{{
-            g.delta === null
-              ? "计划待补"
-              : g.delta === 0
-                ? "符合计划"
-                : (g.delta > 0 ? "超出 " : "低于 ") + fmt(Math.abs(g.delta))
-          }}</small>
-        </div>
+      <div v-if="deviation" class="expense-chart-legend">
+        <small><i class="chart-over"></i>超出计划</small>
+        <small><i class="chart-under"></i>低于计划</small>
+        <small>计划待补的分类不计偏差</small>
       </div>
-      <h2>月度净支出</h2>
+      <small v-else-if="!s.netPaid"
+        >净支出合计为零，无法计算占比，按金额展示。</small
+      >
+      <p
+        v-if="deviation && categoryRows.every((row) => row.value === null)"
+        class="empty"
+      >
+        暂无已填写计划的分类，补充预算计划后可查看偏差。
+      </p>
+      <ExpenseChart
+        v-else
+        :rows="categoryRows"
+        :kind="chartKind"
+        :title="deviation ? '预算偏差' : '分类净支出'"
+      />
+      <h2 class="expense-monthly-title">月度净支出</h2>
       <small v-if="report.undated"
         >{{ report.undated }} 笔补录无交易日，仅计入分类汇总。</small
       >
       <p v-if="!report.trend.length">暂无已入账且有交易日期的流水。</p>
-      <div v-for="m in report.trend" class="trend">
-        <span>{{ m.month }}</span>
-        <div class="meter">
-          <i
-            :class="{ negative: m.value < 0 }"
-            :style="{ width: (Math.abs(m.value) * 100) / max + '%' }"
-          ></i>
-        </div>
-        <b>{{ fmt(m.value) }}</b>
-      </div>
+      <ExpenseChart
+        v-else
+        :rows="monthlyRows"
+        kind="monthly"
+        title="月度净支出"
+      />
     </template>
   </section>
 </template>

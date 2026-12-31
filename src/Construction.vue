@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LogPhotos from "./LogPhotos.vue";
 import DetailBack from "./DetailBack.vue";
 import { useDraft } from "./useDraft";
 import { uuid } from "./uuid.mjs";
@@ -41,7 +42,6 @@ import {
   inspectionSummary,
   latestDay,
 } from "./constructionView";
-const broken = ref(new Set<string>());
 const props = defineProps<{
   readonly?: boolean;
   c: ConstructionState;
@@ -219,11 +219,12 @@ const logs = computed(() =>
     .reverse()
     .sort((a, b) => b.day.localeCompare(a.day)),
 );
-const logsWithPhoto = computed(() =>
-  logs.value.map((l) => ({
-    ...l,
-    images: (l.photos?.length ? l.photos : l.photo ? [l.photo] : []).map((id) => ({ id, src: props.photoUrl(id) })),
-  })),
+const logById = computed(() => new Map(props.c.logs.map(log => [log.id, log])));
+const issueByLog = computed(() => new Map(
+  props.c.issues.filter(issue => issue.log).map(issue => [issue.log, issue]),
+));
+const logEntries = computed(() =>
+  logs.value.map(log => ({ log, issue: issueByLog.value.get(log.id) })),
 );
 const photoPreview = ref<HTMLDialogElement>();
 const previewImages = ref<(string | undefined)[]>([]);
@@ -981,7 +982,7 @@ defineExpose({
       <p v-if="!logs.length" class="empty">
         暂无施工日志，记录现场进度与问题。
       </p>
-      <article class="entry" v-for="l in logsWithPhoto" :key="l.id">
+      <article class="entry" v-for="{ log: l, issue } in logEntries" :key="l.id">
         <small>{{
           [
             l.day,
@@ -992,15 +993,12 @@ defineExpose({
             .join(" · ")
         }}</small>
         <p class="construction-content">{{ l.content }}</p>
-        <div v-if="l.images.length" class="log-photo-grid saved-photos">
-          <button v-for="(image, index) in l.images" :key="image.id" type="button"
-            class="photo-tile" :aria-label="`查看现场照片 ${index + 1}`"
-            @click="image.src ? previewPhotos(l.images.map(item => item.src), index) : viewPhoto(image.id)">
-            <img v-if="!broken.has(image.id) && image.src" class="thumb" loading="lazy"
-              :src="image.src" :alt="`现场照片 ${index + 1}`" @error="broken.add(image.id)" />
-            <span v-else>查看原图</span>
-          </button>
-        </div>
+        <p v-if="issue" class="log-problem">
+          <b>发现问题</b> <span class="tag" :class="issue.status">{{ issueLabels[issue.status] }}</span>
+          <br />{{ issue.description }}
+        </p>
+        <LogPhotos v-if="l.photos?.length || l.photo" :log="l" :photo-url="photoUrl"
+          @preview="previewPhotos" @original="viewPhoto" />
         <button v-else-if="canEdit(l.stage)" type="button" class="supplement-photo" @click="open('补充照片', l)"><Camera />补充照片</button>
       </article>
     </template>
@@ -1105,6 +1103,8 @@ defineExpose({
             <button v-if="h.photo" @click="viewPhoto(h.photo)">照片</button>
           </div>
         </details>
+        <LogPhotos v-if="i.log" :log="logById.get(i.log)" :photo-url="photoUrl"
+          @preview="previewPhotos" @original="viewPhoto" />
         <div class="actions">
           <button v-if="!stage" @click="select(getStage(i.stage)!, '整改')">
             查看阶段
